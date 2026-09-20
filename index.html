@@ -442,7 +442,7 @@ select:focus{outline:none;border-color:#2d6a4f}
       <div class="field-label">Meeting Date</div>
       <input class="settings-input" id="distDate" placeholder="e.g. 09/04/2026" style="width:100%;height:36px">
 
-      <button class="btn-primary" id="distEmailBtn" style="margin-top:12px">Open Email Draft</button>
+      <button class="btn-primary" id="distEmailBtn" style="margin-top:12px">Open <b>Agenda</b> Email Draft</button>
       <div class="dist-attach-note">Attach the PDF before sending</div>
 
       <!-- Discord section -->
@@ -455,8 +455,8 @@ select:focus{outline:none;border-color:#2d6a4f}
         <input type="file" id="pdfFileInput" accept=".pdf,application/pdf" style="display:none">
       </div>
 
-      <button class="btn-primary" id="discordPostBtn" disabled style="margin-top:12px">Post to Discord</button>
-      <button class="btn-blue" id="distBothBtn" style="display:none;margin-top:20px">Email Draft + Post to Discord</button>
+      <button class="btn-primary" id="discordPostBtn" disabled style="margin-top:12px">Post <b>Agenda</b> to Discord</button>
+      <button class="btn-blue" id="distBothBtn" style="display:none;margin-top:20px"><b>Agenda</b> Email Draft + Post to Discord</button>
 
     </div><!-- /distributePanel -->
 
@@ -1672,7 +1672,7 @@ function mmddyyyyToNaturalLabel(s){
 function syncAttendanceToDistDate(){
   if(S.selectedTab!=="senate"||!S.selectedDateLbl) return;
   const fmt=naturalLabelToMMDDYYYY(S.selectedDateLbl);
-  if(fmt) document.getElementById("distDate").value=fmt;
+  if(fmt){ document.getElementById("distDate").value=fmt; autoDetectDocType(); }
 }
 
 // Sync distDate field → attendance senate date picker
@@ -1729,6 +1729,7 @@ function initDistributePanel() {
       distDateEl.value = String(t.getMonth()+1).padStart(2,"0")+"/"+String(t.getDate()).padStart(2,"0")+"/"+t.getFullYear();
     }
   }
+  autoDetectDocType();
 }
 
 function switchAppTab(tab) {
@@ -1756,20 +1757,39 @@ function switchAppTab(tab) {
 document.getElementById("tabAttendance").addEventListener("click", () => switchAppTab("attendance"));
 document.getElementById("tabDistribute").addEventListener("click",  () => switchAppTab("distribute"));
 
-// Doc type toggle
-document.getElementById("distTypeAgenda").addEventListener("click", () => {
-  distDocType = "Agenda";
-  document.getElementById("distTypeAgenda").classList.add("active");
-  document.getElementById("distTypeMinutes").classList.remove("active");
-});
-document.getElementById("distTypeMinutes").addEventListener("click", () => {
-  distDocType = "Minutes";
-  document.getElementById("distTypeMinutes").classList.add("active");
-  document.getElementById("distTypeAgenda").classList.remove("active");
-});
+function updateDistButtons() {
+  const t = distDocType;
+  document.getElementById("distEmailBtn").innerHTML   = `Open <b>${t}</b> Email Draft`;
+  document.getElementById("discordPostBtn").innerHTML = `Post <b>${t}</b> to Discord`;
+  document.getElementById("distBothBtn").innerHTML    = `<b>${t}</b> Email Draft + Post to Discord`;
+}
 
-// Distribute date → sync attendance tab date picker
-document.getElementById("distDate").addEventListener("change", () => syncDistDateToAttendance());
+function setDistDocType(type) {
+  distDocType = type;
+  document.getElementById("distTypeAgenda").classList.toggle("active",  type === "Agenda");
+  document.getElementById("distTypeMinutes").classList.toggle("active", type === "Minutes");
+  updateDistButtons();
+}
+
+function autoDetectDocType() {
+  const val = (document.getElementById("distDate").value || "").trim();
+  if (!val) return;
+  const m = val.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) return;
+  const dateVal = new Date(parseInt(m[3]), parseInt(m[1])-1, parseInt(m[2]));
+  const today   = new Date(); today.setHours(0,0,0,0);
+  setDistDocType(dateVal >= today ? "Agenda" : "Minutes");
+}
+
+// Doc type toggle
+document.getElementById("distTypeAgenda").addEventListener("click",  () => setDistDocType("Agenda"));
+document.getElementById("distTypeMinutes").addEventListener("click", () => setDistDocType("Minutes"));
+
+// Distribute date → auto-detect type + sync attendance tab date picker
+document.getElementById("distDate").addEventListener("change", () => {
+  autoDetectDocType();
+  syncDistDateToAttendance();
+});
 
 // Reset recipients
 document.getElementById("distResetRecip").addEventListener("click", () => {
@@ -1867,7 +1887,7 @@ async function doDiscordPost(callerBtn) {
   const verb    = distDocType === "Agenda" ? "is" : "are";
   const msgText = `@everyone Attached ${verb} the ${docWord} for this Friday${date ? ", " + date : ""}. Contact administration if you have any questions or concerns regarding the content.`;
 
-  const origLabel = callerBtn.textContent;
+  const origHTML = callerBtn.innerHTML;
   callerBtn.disabled = true;
   callerBtn.textContent = "Posting…";
   document.getElementById("discordPostBtn").disabled = true;
@@ -1888,7 +1908,7 @@ async function doDiscordPost(callerBtn) {
   } catch(e) {
     toast("Failed: " + e.message, "err");
   } finally {
-    callerBtn.textContent = origLabel;
+    callerBtn.innerHTML = origHTML;
     callerBtn.disabled = false;
     document.getElementById("discordPostBtn").disabled = false;
     document.getElementById("distBothBtn").disabled = false;
