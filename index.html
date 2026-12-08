@@ -503,6 +503,12 @@ select:focus{outline:none;border-color:#2d6a4f}
       <!-- Previous Discord posts -->
       <div class="dist-section-hdr">Recent Discord Posts</div>
       <div id="postList"></div>
+      <button class="dist-reset-link" id="oldPostToggle" style="align-self:flex-start;font-size:11px;color:#9ca3af;padding:6px 0">Add an older post</button>
+      <div id="oldPostBox" style="display:none">
+        <div class="post-empty" style="margin-bottom:6px">In Discord, right-click the post and choose Copy Message Link. If the PDF was split across several messages, paste every link.</div>
+        <textarea class="dist-msg" id="oldPostLinks" aria-label="Discord message links" placeholder="https://discord.com/channels/…"></textarea>
+        <button class="btn-sec" id="oldPostAdd" style="width:100%;margin-top:8px;color:#9ca3af">Add to Recent Posts</button>
+      </div>
 
     </div><!-- /distributePanel -->
 
@@ -2162,6 +2168,7 @@ const POSTS_SHOWN = 8;
 let discordPosts = [];
 let postEdit     = null; // { key, text, pages, fileName, busy }
 let postsError   = "";
+let addedPostKey = ""; // an older post just added by link, shown even if it's past the limit
 
 const postKey   = p => p.ids[0]; // the first message is never replaced, so its ID identifies the post
 const postToRow = p => [String(p.tsMs), new Date(p.tsMs).toLocaleString(), p.type, p.date, p.by, p.byEmail, p.webhookId, p.ids.join(","), String(p.pages), p.status];
@@ -2244,7 +2251,8 @@ function h(tag, cls, text) {
 function renderPosts() {
   const list = document.getElementById("postList");
   list.replaceChildren();
-  const shown  = discordPosts.filter(p => p.status !== "Deleted").sort((a,b) => b.tsMs - a.tsMs).slice(0, POSTS_SHOWN);
+  const shown  = discordPosts.filter(p => p.status !== "Deleted").sort((a,b) => b.tsMs - a.tsMs)
+    .filter((p, i) => i < POSTS_SHOWN || postKey(p) === addedPostKey);
   const myHook = webhookId(localStorage.getItem("discordWebhook") || "");
   if (postsError) list.append(h("div", "post-empty", postsError));
   else if (!shown.length) list.append(h("div", "post-empty", "Posts you make from here will show up in this list, where any officer can edit or delete them."));
@@ -2364,6 +2372,45 @@ async function deletePost(p, acts) {
   } catch(e) { toast("Couldn't finish deleting: " + e.message, "err"); }
   await loadPosts();
 }
+
+// ── Add an older post by link ──
+
+document.getElementById("oldPostToggle").addEventListener("click", () => {
+  const box = document.getElementById("oldPostBox");
+  box.style.display = box.style.display === "none" ? "" : "none";
+});
+
+document.getElementById("oldPostAdd").addEventListener("click", async function() {
+  const input = document.getElementById("oldPostLinks"), webhook = localStorage.getItem("discordWebhook") || "";
+  // The message ID is the last number in a link. IDs increase over time, so sorting puts the pages in order.
+  const ids = [...new Set(input.value.split(/[\s,]+/).map(t => (t.match(/(?:^|\/)(\d{17,20})\/?$/) || [])[1]).filter(Boolean))]
+    .sort((a, b) => BigInt(a) < BigInt(b) ? -1 : 1);
+  if (!webhook)    { toast("Save a webhook URL in Settings first.", "err"); return; }
+  if (!ids.length) { toast("Paste a Discord message link first.", "err"); return; }
+  this.disabled = true; this.textContent = "Adding…";
+  try {
+    await ensureToken();
+    await loadPosts();
+    if (postsError) throw new Error(postsError);
+    if (discordPosts.some(p => p.status !== "Deleted" && p.ids.some(id => ids.includes(id)))) throw new Error("That post is already in the list.");
+    const msgs = [];
+    for (const id of ids) msgs.push(await discordCall("GET", id));
+    const text = msgs[0].content || "";
+    const post = {
+      tsMs: Date.parse(msgs[0].timestamp), type: /\bminutes\b/i.test(text) ? "Minutes" : "Agenda",
+      date: (text.match(/\d{1,2}\/\d{1,2}\/\d{2,4}/) || [""])[0], by: "", byEmail: "", webhookId: webhookId(webhook),
+      ids, pages: msgs.reduce((n, m) => n + (m.attachments || []).length, 0), status: "",
+    };
+    addedPostKey = postKey(post);
+    await recordPost(post);
+    input.value = "";
+    document.getElementById("oldPostBox").style.display = "none";
+    toast("✓ Added. You can edit or delete it now.");
+  } catch(e) {
+    toast(e.code === DISCORD_UNKNOWN_MESSAGE ? "Discord couldn't find that message for this webhook. It only works for posts made with the webhook saved in ⚙." : "Couldn't add it: " + e.message, "err");
+  }
+  this.disabled = false; this.textContent = "Add to Recent Posts";
+});
 
 // Discord post
 document.getElementById("discordPostBtn").addEventListener("click", function() { doDiscordPost(this); });
