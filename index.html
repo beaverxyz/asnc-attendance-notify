@@ -228,6 +228,15 @@ select:focus{outline:none;border-color:#2d6a4f}
 .dist-lbl-row{display:flex;justify-content:space-between;align-items:center}
 .dist-reset-link{font-size:10px;color:#4b5563;background:none;border:none;cursor:pointer;padding:0}
 .dist-reset-link:hover{color:#9ca3af}
+.dist-msg-hdr{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:16px 0 5px}
+.dist-msg-hdr .field-label{margin:0}
+.dist-msg-links{display:flex;gap:14px}
+.dist-msg-links .dist-reset-link{font-size:11px;color:#9ca3af;padding:4px 0}
+.dist-msg-links .dist-reset-link:hover{color:#e8e8e8}
+.dist-msg-links .dist-reset-link.save{color:#74c69d}
+.dist-msg{width:100%;min-height:72px;background:#1e1e1e;color:#e8e8e8;border:1px solid #2e2e2e;border-radius:7px;padding:9px 10px;font-size:12px;line-height:1.5;font-family:inherit;resize:vertical;display:block}
+.dist-msg:focus{outline:none;border-color:#2d6a4f}
+.dist-msg-warn{font-size:11px;color:#fbbf24;margin-top:6px;display:none}
 </style>
 </head>
 <body>
@@ -442,6 +451,17 @@ select:focus{outline:none;border-color:#2d6a4f}
       <div class="field-label">Meeting Date</div>
       <input class="settings-input" id="distDate" placeholder="e.g. 09/04/2026" style="width:100%;height:36px">
 
+      <div class="dist-msg-hdr">
+        <div class="field-label">Email Message</div>
+        <div class="dist-msg-links">
+          <button class="dist-reset-link" id="distEmailMsgResetBtn" style="display:none"></button>
+          <button class="dist-reset-link save" id="distEmailMsgSaveBtn" style="display:none"></button>
+        </div>
+      </div>
+      <input class="settings-input" id="distSubject" aria-label="Email subject" placeholder="Subject" style="width:100%;height:36px;margin-bottom:6px">
+      <textarea class="dist-msg" id="distBody" aria-label="Email body"></textarea>
+      <div class="dist-msg-warn" id="distEmailWarn">This email is long enough that some browsers won't open the draft. Try shortening it.</div>
+
       <button class="btn-primary" id="distEmailBtn" style="margin-top:12px">Open <b>Agenda</b> Email Draft</button>
       <div class="dist-attach-note">Attach the PDF before sending</div>
 
@@ -454,6 +474,15 @@ select:focus{outline:none;border-color:#2d6a4f}
         <div class="pdf-drop-sub" id="pdfDropSub">Each page posts as a PNG image</div>
         <input type="file" id="pdfFileInput" accept=".pdf,application/pdf" style="display:none">
       </div>
+
+      <div class="dist-msg-hdr">
+        <div class="field-label">Discord Message</div>
+        <div class="dist-msg-links">
+          <button class="dist-reset-link" id="distDiscordMsgResetBtn" style="display:none"></button>
+          <button class="dist-reset-link save" id="distDiscordMsgSaveBtn" style="display:none"></button>
+        </div>
+      </div>
+      <textarea class="dist-msg" id="distDiscordText" aria-label="Discord message" maxlength="2000"></textarea>
 
       <button class="btn-primary" id="discordPostBtn" disabled style="margin-top:12px">Post <b>Agenda</b> to Discord</button>
       <button class="btn-blue" id="distBothBtn" style="display:none;margin-top:20px"><b>Agenda</b> Email Draft + Post to Discord</button>
@@ -699,6 +728,7 @@ async function loadSettings() {
 async function saveSettings() {
   if (!S.user || !S.sheetId) { toast("Sign in first to save settings.", "err"); return; }
   S.sender = { name:$v("sName"), title:$v("sTitle"), org:$v("sOrg"), email:$v("sEmail"), phone:$v("sPhone") };
+  renderDistMessages();
   try {
     await ensureSheet("settings", SETTINGS_HEADERS);
     const r = await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("settings!A:A")}`);
@@ -1606,6 +1636,7 @@ function fillSenderFields() {
     const key=id.slice(1).toLowerCase();
     document.getElementById(id).value=S.sender[key]||"";
   });
+  renderDistMessages();
 }
 
 // ── Toast ─────────────────────────────────────────────────────────────────────
@@ -1732,6 +1763,107 @@ let distDocType = "Agenda";
 let pdfPages    = [];
 let pdfjsLoaded = false;
 
+// ── Editable messages ──
+// Text is kept as templates with {greeting}/{date}/{signoff}, so edits survive date and type changes.
+
+const DIST_FIELDS = { subject: "distSubject", body: "distBody", discord: "distDiscordText" };
+const DIST_GROUPS = { distEmailMsg: ["subject","body"], distDiscordMsg: ["discord"] };
+const MAILTO_SAFE_LENGTH = 2000;
+let distDrafts = { Agenda: {}, Minutes: {} }; // unsaved edits, per type
+let distCtx    = {};                          // values the boxes were last filled with
+
+function distOriginal(type, field) {
+  const what = type === "Agenda" ? "is the agenda" : "are the minutes";
+  return {
+    subject: `ASNC Senate ${type} {date}`,
+    body:    `{greeting}, ASNC,\n\nAttached ${what} for this week's senate meeting. Let me know if you have any questions or concerns.\n\nBest,\n\n{signoff}`,
+    discord: `@everyone Attached ${what} for this Friday, {date}. Contact administration if you have any questions or concerns regarding the content.`,
+  }[field];
+}
+
+function loadDistTemplates() {
+  try { return JSON.parse(localStorage.getItem("distTemplates")) || {}; } catch(e) { return {}; }
+}
+function distSaved(type, field) {
+  return (loadDistTemplates()[type] || {})[field] ?? distOriginal(type, field);
+}
+function distCurrent(field) {
+  return distDrafts[distDocType][field] ?? distSaved(distDocType, field);
+}
+
+function fillTemplate(tpl, ctx) {
+  if (!ctx.date) tpl = tpl.replace(/,? ?\{date\}/g, "");
+  return tpl.replace(/\{(greeting|date|signoff)\}/g, (_, k) => ctx[k]);
+}
+function toTemplate(text, ctx) {
+  return ["signoff","greeting","date"].reduce((t, k) => ctx[k] ? t.split(ctx[k]).join(`{${k}}`) : t, text);
+}
+
+function distSignoff() {
+  const sd = S.sender;
+  return [sd.name||"", sd.title?(sd.title+","):"", sd.org||"", sd.email||"", sd.phone||""].filter(l=>l.trim().replace(",","")).join("\n");
+}
+
+function renderDistMessages() {
+  distCtx = { greeting: timeGreeting(), date: document.getElementById("distDate").value.trim(), signoff: distSignoff() };
+  for (const [field, id] of Object.entries(DIST_FIELDS)) {
+    const el = document.getElementById(id), text = fillTemplate(distCurrent(field), distCtx);
+    if (el.value !== text) el.value = text;
+  }
+  updateDistMsgState();
+}
+
+function updateDistMsgState() {
+  const custom = loadDistTemplates()[distDocType] || {};
+  for (const [group, fields] of Object.entries(DIST_GROUPS)) {
+    const edited  = fields.some(f => distCurrent(f) !== distSaved(distDocType, f));
+    const changed = fields.some(f => custom[f] !== undefined);
+    const save = document.getElementById(group + "SaveBtn"), reset = document.getElementById(group + "ResetBtn");
+    save.style.display  = edited ? "" : "none";
+    save.textContent    = `Save as ${distDocType} default`;
+    reset.style.display = edited || changed ? "" : "none";
+    reset.textContent   = edited ? "Undo edits" : "Restore original";
+  }
+  document.getElementById("distEmailWarn").style.display = buildDistMailto().length > MAILTO_SAFE_LENGTH ? "block" : "none";
+  ["distBody","distDiscordText"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el.offsetParent) return;
+    el.style.height = "auto";
+    el.style.height = (el.scrollHeight + 2) + "px";
+  });
+}
+
+for (const [field, id] of Object.entries(DIST_FIELDS)) {
+  document.getElementById(id).addEventListener("input", e => {
+    distDrafts[distDocType][field] = toTemplate(e.target.value, distCtx);
+    updateDistMsgState();
+  });
+}
+
+for (const [group, fields] of Object.entries(DIST_GROUPS)) {
+  document.getElementById(group + "SaveBtn").addEventListener("click", () => {
+    const all = loadDistTemplates(), mine = all[distDocType] = all[distDocType] || {};
+    fields.forEach(f => {
+      const tpl = distCurrent(f);
+      if (tpl === distOriginal(distDocType, f)) delete mine[f]; else mine[f] = tpl;
+      delete distDrafts[distDocType][f];
+    });
+    localStorage.setItem("distTemplates", JSON.stringify(all));
+    renderDistMessages();
+    toast(`✓ Saved as the ${distDocType} default.`);
+  });
+  document.getElementById(group + "ResetBtn").addEventListener("click", () => {
+    const edited = fields.some(f => distCurrent(f) !== distSaved(distDocType, f));
+    fields.forEach(f => delete distDrafts[distDocType][f]);
+    if (!edited) {
+      const all = loadDistTemplates();
+      fields.forEach(f => { if (all[distDocType]) delete all[distDocType][f]; });
+      localStorage.setItem("distTemplates", JSON.stringify(all));
+    }
+    renderDistMessages();
+  });
+}
+
 function initDistributePanel() {
   const saved = localStorage.getItem("distRecipients");
   document.getElementById("distRecipients").value = saved || DIST_DEFAULT_RECIPIENTS;
@@ -1744,8 +1876,9 @@ function initDistributePanel() {
 let distDefaultsDay = "";
 function refreshDistDefaults() {
   const today = new Date().toDateString();
-  if (distDefaultsDay === today) return;
+  if (distDefaultsDay === today) { renderDistMessages(); return; } // keeps the greeting current
   distDefaultsDay = today;
+  distDrafts = { Agenda: {}, Minutes: {} };
   document.getElementById("distDate").value = toMMDDYYYY(thisWeeksFriday());
   autoDetectDocType();
 }
@@ -1789,6 +1922,7 @@ function setDistDocType(type) {
   document.getElementById("distTypeAgenda").classList.toggle("active",  type === "Agenda");
   document.getElementById("distTypeMinutes").classList.toggle("active", type === "Minutes");
   updateDistButtons();
+  renderDistMessages();
 }
 
 function autoDetectDocType() {
@@ -1810,12 +1944,14 @@ refreshDistDefaults();
 // Distribute date → auto-detect type + sync attendance tab date picker
 document.getElementById("distDate").addEventListener("change", () => {
   autoDetectDocType();
+  renderDistMessages();
   syncDistDateToAttendance();
 });
 
 // Reset recipients
 document.getElementById("distResetRecip").addEventListener("click", () => {
   document.getElementById("distRecipients").value = DIST_DEFAULT_RECIPIENTS;
+  updateDistMsgState();
   toast("Recipients reset to default.");
 });
 
@@ -1827,19 +1963,16 @@ document.getElementById("saveDistSettingsBtn").addEventListener("click", () => {
   toast("Distribution settings saved.");
 });
 
+function buildDistMailto() {
+  const to = document.getElementById("distRecipients").value.split(/[;,]/).map(e=>e.trim()).filter(Boolean).join(";");
+  return "mailto:"+encodeURIComponent(to)
+    +"?subject="+encodeURIComponent(document.getElementById("distSubject").value.trim())
+    +"&body="+encodeURIComponent(document.getElementById("distBody").value);
+}
+
 function openDistMailto() {
-  const date    = document.getElementById("distDate").value.trim();
-  const recips  = document.getElementById("distRecipients").value.trim();
-  if (!recips) { toast("Add recipients in Settings first.", "err"); return false; }
-  const sd      = S.sender;
-  const signoff = [sd.name||"", sd.title?(sd.title+","):"", sd.org||"", sd.email||"", sd.phone||""].filter(l=>l.trim().replace(",","")).join("\n");
-  const docWord = distDocType === "Agenda" ? "agenda" : "minutes";
-  const verb    = distDocType === "Agenda" ? "is" : "are";
-  const subject = `ASNC Senate ${distDocType}${date ? " " + date : ""}`;
-  const body    = `${timeGreeting()}, ASNC,\n\nAttached ${verb} the ${docWord} for this week's senate meeting. Let me know if you have any questions or concerns.\n\nBest,\n\n${signoff}`;
-  const to      = recips.split(/[;,]/).map(e=>e.trim()).filter(Boolean).join(";");
-  const mailto  = "mailto:"+encodeURIComponent(to)+"?subject="+encodeURIComponent(subject)+"&body="+encodeURIComponent(body);
-  window.open(mailto);
+  if (!document.getElementById("distRecipients").value.trim()) { toast("Add recipients in Settings first.", "err"); return false; }
+  window.open(buildDistMailto());
   return true;
 }
 
@@ -1904,10 +2037,7 @@ async function doDiscordPost(callerBtn) {
   if (!webhook) { toast("Save a webhook URL in Settings first.", "err"); return; }
   if (!pdfPages.length) { toast("Load a PDF first.", "err"); return; }
 
-  const date    = document.getElementById("distDate").value.trim();
-  const docWord = distDocType === "Agenda" ? "agenda" : "minutes";
-  const verb    = distDocType === "Agenda" ? "is" : "are";
-  const msgText = `@everyone Attached ${verb} the ${docWord} for this Friday${date ? ", " + date : ""}. Contact administration if you have any questions or concerns regarding the content.`;
+  const msgText = document.getElementById("distDiscordText").value.trim();
 
   const origHTML = callerBtn.innerHTML;
   callerBtn.disabled = true;
