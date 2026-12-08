@@ -18,10 +18,7 @@ body{font-family:"Google Sans",Arial,sans-serif;font-size:13px;background:#111;c
 .screen-input:focus{outline:none;border-color:#2d6a4f}
 .screen-err{font-size:12px;color:#f87171;min-height:16px}
 
-/* ── Google sign-in button ── */
-.google-btn{display:flex;align-items:center;justify-content:center;gap:10px;height:44px;background:#fff;color:#1f1f1f;border:none;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;width:100%;transition:box-shadow .15s}
-.google-btn:hover{box-shadow:0 2px 8px rgba(0,0,0,.3)}
-.google-btn svg{width:20px;height:20px;flex-shrink:0}
+/* ── Link screen ── */
 .resuming-state{text-align:center;color:#6b7280;font-size:13px;padding:8px 0}
 .resuming-spinner{width:22px;height:22px;border:2px solid #2d6a4f;border-top-color:#74c69d;border-radius:50%;animation:spin .7s linear infinite;margin:0 auto 10px}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -258,31 +255,18 @@ select:focus{outline:none;border-color:#2d6a4f}
 <div class="screen active" id="authScreen">
   <div class="screen-card">
     <div class="screen-title">ASNC Attendance Notify</div>
-    <!-- Sign-in view -->
-    <div id="authSignInView">
-      <div class="screen-sub">Sign in with your Google account to access and update the attendance sheet.</div>
-      <button class="google-btn" id="signInBtn">
-        <svg viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.2l6.7-6.7C35.7 2.4 30.2 0 24 0 14.8 0 7 5.4 3.2 13.3l7.8 6C13 13.8 18.1 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17z"/><path fill="#FBBC05" d="M11 28.3c-.6-1.7-.9-3.5-.9-5.3s.3-3.6.9-5.3l-7.8-6C1.2 14.9 0 19.3 0 24s1.2 9.1 3.2 12.3l7.8-6z"/><path fill="#34A853" d="M24 48c6.2 0 11.4-2 15.2-5.5l-7.5-5.8c-2 1.4-4.6 2.2-7.7 2.2-5.9 0-11-4.3-12.8-10l-7.8 6C7 42.6 14.8 48 24 48z"/></svg>
-        Sign in with Google
-      </button>
+    <!-- Link view -->
+    <div id="authLinkView">
+      <div class="screen-sub" style="margin-bottom:14px">Open the private link an admin sent you, or paste it here. You only need to do this once in each browser.</div>
+      <input class="screen-input" id="linkInput" type="password" autocomplete="off" aria-label="Private link" placeholder="Paste your private link">
+      <button class="btn-primary" id="linkBtn" style="margin-top:10px">Continue</button>
     </div>
-    <!-- Resuming view (shown when auto-sign-in in progress) -->
+    <!-- Resuming view (shown while the saved link is checked) -->
     <div id="authResumingView" style="display:none">
       <div class="resuming-spinner"></div>
-      <div class="resuming-state">Resuming your session…</div>
+      <div class="resuming-state">Opening…</div>
     </div>
     <div class="screen-err" id="authErr"></div>
-  </div>
-</div>
-
-<!-- Setup screen -->
-<div class="screen" id="setupScreen">
-  <div class="screen-card">
-    <div class="screen-title">Connect your Sheet</div>
-    <div class="screen-sub">Paste the URL or ID of your ASNC attendance Google Sheet.</div>
-    <input class="screen-input" id="sheetInput" placeholder="https://docs.google.com/spreadsheets/d/…">
-    <button class="btn-primary" id="connectBtn" style="margin-top:4px">Connect</button>
-    <div class="screen-err" id="setupErr"></div>
   </div>
 </div>
 
@@ -427,7 +411,7 @@ select:focus{outline:none;border-color:#2d6a4f}
     <div class="cl-list" id="clList"><div class="cl-empty">No changes in the last 24 hours.</div></div>
 
     <div class="sheet-badge">
-      Sheet: <span id="sheetIdBadge"></span> · <a id="changeSheetLink">Change</a>
+      Sheet: <span id="sheetIdBadge"></span>
     </div>
 
     </div><!-- /attendancePanel -->
@@ -515,14 +499,13 @@ select:focus{outline:none;border-color:#2d6a4f}
   </div>
 </div>
 
-<script src="https://accounts.google.com/gsi/client" async defer onload="gisLoaded()"></script>
 <script>
 // ── Config ────────────────────────────────────────────────────────────────────
 
-const CLIENT_ID    = '34316801041-qhe90m04scl31ctn04jqad4vqihdkbc7.apps.googleusercontent.com';
-const SCOPE        = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
-const SCOPE_VER    = 'v3';
-const API          = 'https://sheets.googleapis.com/v4/spreadsheets';
+
+
+
+const API = ""; // the Cloudflare Worker's address (worker/worker.js), no trailing slash
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -564,8 +547,7 @@ function tabDisplay(t) {
 // ── State ─────────────────────────────────────────────────────────────────────
 
 const S = {
-  token: null, tokenExpiry: 0,
-  sheetId: localStorage.getItem("sheetId") || null,
+  sheetId: null,
   roster: [], tabs: [], tabLabels: [],
   tabData: {},
   selectedOfficer: null, selectedTab: null,
@@ -581,112 +563,52 @@ const S = {
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
-let tokenClient;
-let gisReady = false;
+// Each officer has a private link ending in #key=<code>. The code is saved in this browser.
 
-function gisLoaded() {
-  gisReady = true;
-  tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: CLIENT_ID,
-    scope: SCOPE,
-    callback: resp => tokenRenewal ? tokenRenewal.done(resp) : onToken(resp),
-    error_callback: err => {
-      if (tokenRenewal) { tokenRenewal.fail(err); return; }
-      // Silent auth failed — fall back to showing sign-in screen
-      document.getElementById("authResumingView").style.display = "none";
-      document.getElementById("authSignInView").style.display = "";
-    },
-  });
-
-  if (localStorage.getItem("scopeVer") !== SCOPE_VER) {
-    localStorage.removeItem("gToken");
-    localStorage.removeItem("gExpiry");
-  }
-
-  const cached = localStorage.getItem("gToken");
-  const expiry  = parseInt(localStorage.getItem("gExpiry") || "0");
-  if (cached && Date.now() < expiry) {
-    S.token = cached; S.tokenExpiry = expiry;
-    afterAuth(); return;
-  }
-
-  // If we know the user from a previous session, show spinner and silently re-auth
-  const knownEmail = localStorage.getItem("gUserEmail");
-  if (knownEmail) {
-    document.getElementById("authSignInView").style.display = "none";
-    document.getElementById("authResumingView").style.display = "";
-  }
-
-  tokenClient.requestAccessToken({ prompt: "" });
+function readKey(text) {
+  return (text.match(/#key=([\w-]+)/) || text.trim().match(/^([\w-]{20,})$/) || [])[1] || "";
 }
 
-function onToken(resp) {
-  if (resp.error) {
-    show("authErr", "Sign-in failed: " + resp.error);
-    document.getElementById("authResumingView").style.display = "none";
-    document.getElementById("authSignInView").style.display = "";
+function showLinkScreen(msg) {
+  document.getElementById("app").classList.remove("active");
+  document.getElementById("authResumingView").style.display = "none";
+  document.getElementById("authLinkView").style.display = "";
+  show("authErr", msg || "");
+  switchScreen("authScreen");
+}
+
+async function start() {
+  const linkKey = readKey(location.hash);
+  if (linkKey) {
+    localStorage.setItem("accessKey", linkKey);
+    history.replaceState(null, "", location.pathname + location.search); // keep the code out of the address bar and history
+  }
+  if (!localStorage.getItem("accessKey")) { showLinkScreen(); return; }
+  document.getElementById("authLinkView").style.display = "none";
+  document.getElementById("authResumingView").style.display = "";
+  show("authErr", "");
+  try {
+    const me = await apiFetch(`${API}/me`);
+    S.user = { email: me.email, name: me.name };
+    S.sheetId = me.sheetId;
+  } catch(e) {
+    if (localStorage.getItem("accessKey")) showLinkScreen("Couldn't connect. Check your internet and refresh the page. (" + e.message + ")");
     return;
   }
-  S.token       = resp.access_token;
-  S.tokenExpiry = Date.now() + (resp.expires_in - 60) * 1000;
-  localStorage.setItem("gToken",   S.token);
-  localStorage.setItem("gExpiry",  S.tokenExpiry.toString());
-  localStorage.setItem("scopeVer", SCOPE_VER);
-  afterAuth();
+  updateHeaderUser();
+  await showApp();
 }
 
-function hasToken() {
-  if (S.token && Date.now() < S.tokenExpiry) return true;
-  const cached = localStorage.getItem("gToken");
-  const expiry = parseInt(localStorage.getItem("gExpiry") || "0");
-  if (!cached || Date.now() >= expiry) return false;
-  S.token = cached; S.tokenExpiry = expiry;
-  return true;
-}
+window.addEventListener("hashchange", () => { if (readKey(location.hash)) location.reload(); });
 
-// Renewing opens a Google popup, which browsers block unless it directly follows a click
-let tokenRenewal = null; // shared, so simultaneous requests wait on one popup
-function ensureToken() {
-  if (hasToken()) return Promise.resolve();
-  if (tokenRenewal) return tokenRenewal.promise;
-  const renewal = tokenRenewal = {};
-  renewal.promise = new Promise((resolve, reject) => {
-    renewal.fail = () => {
-      clearTimeout(renewal.timer);
-      if (tokenRenewal === renewal) tokenRenewal = null;
-      reject(new Error("Your Google sign-in expired. Click ↺ at the top to reconnect, and allow popups if asked."));
-    };
-    renewal.done = resp => {
-      if (resp.error) { renewal.fail(); return; }
-      clearTimeout(renewal.timer);
-      tokenRenewal = null;
-      S.token = resp.access_token;
-      S.tokenExpiry = Date.now() + (resp.expires_in - 60) * 1000;
-      localStorage.setItem("gToken",   S.token);
-      localStorage.setItem("gExpiry",  S.tokenExpiry.toString());
-      localStorage.setItem("scopeVer", SCOPE_VER);
-      resolve();
-    };
-    renewal.timer = setTimeout(renewal.fail, 60000);
-  });
-  try { tokenClient.requestAccessToken({ prompt: "", login_hint: localStorage.getItem("gUserEmail") || "" }); }
-  catch(e) { renewal.fail(); }
-  return renewal.promise;
-}
-
-document.getElementById("signInBtn").addEventListener("click", () => {
-  if (!gisReady) { show("authErr","Still loading, try again."); return; }
-  tokenClient.requestAccessToken({ prompt: "consent" });
+document.getElementById("linkBtn").addEventListener("click", () => {
+  const input = document.getElementById("linkInput"), key = readKey(input.value);
+  if (!key) { show("authErr", "That doesn't look like a private link."); return; }
+  input.value = "";
+  localStorage.setItem("accessKey", key);
+  start();
 });
-
-async function afterAuth() {
-  await fetchUserInfo();
-  if (!S.sheetId) {
-    switchScreen("setupScreen");
-  } else {
-    await showApp();
-  }
-}
+document.getElementById("linkInput").addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("linkBtn").click(); });
 
 async function showApp() {
   switchScreen(null);
@@ -702,28 +624,6 @@ async function showApp() {
 
 // ── User info & cloud settings ────────────────────────────────────────────────
 
-async function fetchUserInfo() {
-  // Use cached identity immediately so header shows while we re-fetch
-  const cachedEmail = localStorage.getItem("gUserEmail") || "";
-  const cachedName  = localStorage.getItem("gUserName")  || "";
-  if (cachedEmail) {
-    S.user = { email: cachedEmail, name: cachedName };
-    updateHeaderUser();
-  }
-  try {
-    const r = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-      headers: { Authorization: "Bearer " + S.token }
-    });
-    if (r.ok) {
-      const u = await r.json();
-      S.user = { email: u.email||"", name: u.name||"" };
-      localStorage.setItem("gUserEmail", S.user.email);
-      localStorage.setItem("gUserName",  S.user.name);
-      updateHeaderUser();
-    }
-  } catch(e) {}
-}
-
 function updateHeaderUser() {
   if (!S.user || !S.user.email) return;
   const initials = S.user.name
@@ -735,18 +635,9 @@ function updateHeaderUser() {
 }
 
 function signOut() {
-  // Revoke token so Google clears consent
-  if (S.token) {
-    google.accounts.oauth2.revoke(S.token, () => {});
-  }
-  // Clear all auth-related localStorage
-  ["gToken","gExpiry","scopeVer","gUserEmail","gUserName"].forEach(k => localStorage.removeItem(k));
-  S.token = null; S.tokenExpiry = 0; S.user = null;
-  document.getElementById("headerUser").style.display = "none";
-  document.getElementById("app").classList.remove("active");
-  document.getElementById("authResumingView").style.display = "none";
-  document.getElementById("authSignInView").style.display = "";
-  switchScreen("authScreen");
+  if (!confirm("Sign out of this browser?\n\nYou'll need your private link to get back in.")) return;
+  localStorage.removeItem("accessKey");
+  location.reload();
 }
 
 async function ensureSheet(title, headers) {
@@ -769,7 +660,7 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
-  if (!S.user || !S.sheetId) { toast("Sign in first to save settings.", "err"); return; }
+  if (!S.user || !S.sheetId) { toast("Open your private link first.", "err"); return; }
   S.sender = { name:$v("sName"), title:$v("sTitle"), org:$v("sOrg"), email:$v("sEmail"), phone:$v("sPhone") };
   renderDistMessages();
   try {
@@ -837,41 +728,20 @@ async function loadChangelogFromSheet() {
 
 // ── Setup ─────────────────────────────────────────────────────────────────────
 
-document.getElementById("connectBtn").addEventListener("click", async () => {
-  const raw = document.getElementById("sheetInput").value.trim();
-  const m   = raw.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
-  const id  = m ? m[1] : raw;
-  if (!id) { show("setupErr","Please paste a Sheet URL or ID."); return; }
-  show("setupErr","Checking…");
-  try {
-    await ensureToken();
-    const r = await apiFetch(`${API}/${id}?fields=spreadsheetId`);
-    if (!r.spreadsheetId) throw new Error("Not found");
-    S.sheetId = id;
-    localStorage.setItem("sheetId", id);
-    show("setupErr","");
-    await showApp();
-  } catch(e) { show("setupErr","Could not connect: " + e.message); }
-});
-
-document.getElementById("changeSheetLink").addEventListener("click", () => {
-  localStorage.removeItem("sheetId");
-  S.sheetId = null;
-  document.getElementById("app").classList.remove("active");
-  switchScreen("setupScreen");
-});
-
 // ── API helpers ───────────────────────────────────────────────────────────────
 
 async function apiFetch(url, opts = {}) {
-  await ensureToken();
   const r = await fetch(url, {
     ...opts,
-    headers: { Authorization: "Bearer " + S.token, "Content-Type": "application/json", ...(opts.headers||{}) },
+    headers: { Authorization: "Bearer " + localStorage.getItem("accessKey"), "Content-Type": "application/json", ...(opts.headers||{}) },
     body: opts.body ? (typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body)) : undefined,
   });
   if (!r.ok) {
     const e = await r.json().catch(()=>({}));
+    if (e.error && e.error.reason === "BAD_KEY") {
+      localStorage.removeItem("accessKey");
+      showLinkScreen(e.error.message);
+    }
     throw new Error((e.error && e.error.message) || r.statusText);
   }
   return r.status === 204 ? null : r.json();
@@ -1703,8 +1573,7 @@ function $(id){return document.getElementById(id);}
 function $v(id){return document.getElementById(id).value.trim();}
 
 function switchScreen(id) {
-  ["authScreen","setupScreen"].forEach(s=>document.getElementById(s).classList.remove("active"));
-  if(id) document.getElementById(id).classList.add("active");
+  document.getElementById("authScreen").classList.toggle("active",id==="authScreen");
 }
 
 // ── Date helpers (shared) ─────────────────────────────────────────────────────
@@ -2129,8 +1998,8 @@ async function doDiscordPost(callerBtn) {
   const webhook = localStorage.getItem("discordWebhook") || "";
   if (!webhook) { toast("Save a webhook URL in Settings first.", "err"); return; }
   if (!pdfPages.length) { toast("Load a PDF first.", "err"); return; }
-  // Reconnect before posting, so a post can't go out without being logged
-  try { await ensureToken(); } catch(e) { toast("Nothing was posted. " + e.message, "err"); return; }
+  // Check the connection before posting, so a post can't go out without being logged
+  try { await apiFetch(`${API}/me`); } catch(e) { toast("Nothing was posted. " + e.message, "err"); return; }
 
   const msgText = document.getElementById("distDiscordText").value.trim();
   const pages   = pdfPages;
@@ -2389,7 +2258,6 @@ document.getElementById("oldPostAdd").addEventListener("click", async function()
   if (!ids.length) { toast("Paste a Discord message link first.", "err"); return; }
   this.disabled = true; this.textContent = "Adding…";
   try {
-    await ensureToken();
     await loadPosts();
     if (postsError) throw new Error(postsError);
     if (discordPosts.some(p => p.status !== "Deleted" && p.ids.some(id => ids.includes(id)))) throw new Error("That post is already in the list.");
@@ -2417,12 +2285,6 @@ document.getElementById("discordPostBtn").addEventListener("click", function() {
 
 // Both: email + discord
 document.getElementById("distBothBtn").addEventListener("click", async function() {
-  if (!hasToken()) {
-    // The sign-in popup uses up this click, so the email draft would be blocked
-    try { await ensureToken(); toast("Reconnected to Google. Nothing was sent yet, so click again."); }
-    catch(e) { toast("Nothing was sent. " + e.message, "err"); }
-    return;
-  }
   if (!openDistMailto()) return;
   toast("✓ Email client opened — attach the PDF before sending.");
   await doDiscordPost(this);
@@ -2435,6 +2297,9 @@ function setLoading(on) {
 }
 
 function show(id,msg){document.getElementById(id).textContent=msg;}
+
+["gToken","gExpiry","scopeVer","gUserEmail","gUserName","sheetId"].forEach(k => localStorage.removeItem(k)); // left over from Google sign-in
+start();
 </script>
 </body>
 </html>
