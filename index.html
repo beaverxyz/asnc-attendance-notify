@@ -236,6 +236,19 @@ select:focus{outline:none;border-color:#2d6a4f}
 .dist-msg-links .dist-reset-link.save{color:#74c69d}
 .dist-msg{width:100%;min-height:72px;background:#1e1e1e;color:#e8e8e8;border:1px solid #2e2e2e;border-radius:7px;padding:9px 10px;font-size:12px;line-height:1.5;font-family:inherit;resize:vertical;display:block}
 .dist-msg:focus{outline:none;border-color:#2d6a4f}
+.post-row{background:#191919;border:1px solid #272727;border-radius:9px;padding:10px 14px;margin-bottom:8px}
+.post-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.post-title{font-size:12px;font-weight:600;color:#e8e8e8}
+.post-meta{font-size:11px;color:#9ca3af;margin-top:2px}
+.post-actions{display:flex;gap:6px;flex-shrink:0}
+.post-actions .btn-sec{flex:none;height:30px;padding:0 12px;color:#9ca3af}
+.post-actions .btn-sec.del:hover{color:#f87171;border-color:#7f1d1d}
+.post-edit{margin-top:10px}
+.post-edit-file{display:flex;align-items:center;gap:10px;margin:8px 0 12px;font-size:11px;color:#9ca3af}
+.post-edit-file .btn-sec{flex:none;height:30px;padding:0 12px;color:#9ca3af}
+.post-edit-btns{display:flex;gap:8px}
+.post-edit-btns .btn-primary{flex:1;height:34px;font-size:12px;margin:0}
+.post-empty{font-size:11px;color:#6b7280}
 .dist-msg-warn{font-size:11px;color:#fbbf24;margin-top:6px;display:none}
 </style>
 </head>
@@ -487,6 +500,10 @@ select:focus{outline:none;border-color:#2d6a4f}
       <button class="btn-primary" id="discordPostBtn" disabled style="margin-top:12px">Post <b>Agenda</b> to Discord</button>
       <button class="btn-blue" id="distBothBtn" style="display:none;margin-top:20px"><b>Agenda</b> Email Draft + Post to Discord</button>
 
+      <!-- Previous Discord posts -->
+      <div class="dist-section-hdr">Recent Discord Posts</div>
+      <div id="postList"></div>
+
     </div><!-- /distributePanel -->
 
   </div>
@@ -517,7 +534,7 @@ const CODE_DISPLAY = [
   {label:"Present (−0.5 pts)",key:"5"},{label:"Present Quarter (−0.25 pts)",key:"6"},
 ];
 const CODE_COLORS  = {"1":"#f87171","2":"#fbbf24","3":"#93c5fd","4":"#3b82f6","5":"#4ade80","6":"#86efac"};
-const SKIP         = ["main","info","changelog","settings"];
+const SKIP         = ["main","info","changelog","settings","discordposts"];
 const KNOWN_TABS   = {
   senate:        ["ASNC Senate Meeting","ASNC Senate Meeting","ASNC Legislative Senate Meeting"],
   exec:          ["ASNC Executive Committee Meeting","ASNC Executive Committee Meeting","ASNC Executive Committee Meeting"],
@@ -528,6 +545,7 @@ const KNOWN_TABS   = {
 };
 const CHANGELOG_HEADERS = ["Timestamp","Officer","Position","Meeting","Date","Old Value","New Value","Total Before","Total After","Action","LoggedBy","LoggedByEmail","Tab","ColIdx","TimestampMs"];
 const SETTINGS_HEADERS  = ["Email","Name","Title","Org","SenderEmail","Phone"];
+const POSTS_HEADERS     = ["TimestampMs","Posted","Type","MeetingDate","PostedBy","PostedByEmail","WebhookId","MessageIds","Pages","Status"];
 const WARN_PTS    = 1;
 const DANGER_PTS  = 2;
 
@@ -1604,6 +1622,7 @@ async function writeQueueEntry(i) {
 
 document.getElementById("reloadBtn").addEventListener("click",async()=>{
   await loadChangelogFromSheet();renderCL();loadData();
+  if(document.getElementById("distributePanel").style.display!=="none") loadPosts();
 });
 document.getElementById("resetBtn").addEventListener("click",()=>{
   S.pendingWrite=null;document.getElementById("writeBtn").disabled=true;
@@ -1872,6 +1891,7 @@ function initDistributePanel() {
   const webhook = localStorage.getItem("discordWebhook") || "";
   document.getElementById("discordWebhook").value = webhook;
   refreshDistDefaults();
+  loadPosts();
 }
 
 // Runs once per calendar day, so a page left open since Tuesday still flips to Minutes on Friday
@@ -1962,6 +1982,7 @@ document.getElementById("saveDistSettingsBtn").addEventListener("click", () => {
   localStorage.setItem("discordWebhook", document.getElementById("discordWebhook").value.trim());
   localStorage.setItem("distRecipients", document.getElementById("distRecipients").value);
   localStorage.setItem("distRecipientsBase", DIST_DEFAULT_RECIPIENTS);
+  if (!postEdit) renderPosts();
   document.getElementById("distSettingsPanel").classList.remove("open");
   toast("Distribution settings saved.");
 });
@@ -2001,13 +2022,30 @@ pdfFileInput.addEventListener("change", () => {
   if (pdfFileInput.files[0]) handlePDF(pdfFileInput.files[0]);
 });
 
+function canReadPDF(file) {
+  if (!file.type.includes("pdf") && !file.name.endsWith(".pdf")) { toast("Please select a PDF file.", "err"); return false; }
+  if (!pdfjsLoaded) { toast("PDF library still loading, try again in a moment.", "err"); return false; }
+  return true;
+}
+
+async function renderPDF(file) {
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const pages = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page   = await pdf.getPage(i);
+    const vp     = page.getViewport({ scale: 2 });
+    const canvas = document.createElement("canvas");
+    canvas.width = vp.width; canvas.height = vp.height;
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+    pages.push(await new Promise(r => canvas.toBlob(r, "image/png")));
+  }
+  return pages;
+}
+
+const pageCount = n => `${n} page${n === 1 ? "" : "s"}`;
+
 async function handlePDF(file) {
-  if (!file.type.includes("pdf") && !file.name.endsWith(".pdf")) {
-    toast("Please select a PDF file.", "err"); return;
-  }
-  if (!pdfjsLoaded) {
-    toast("PDF library still loading, try again in a moment.", "err"); return;
-  }
+  if (!canReadPDF(file)) return;
   document.getElementById("pdfDropLabel").textContent = file.name;
   document.getElementById("pdfDropSub").textContent = "Rendering pages…";
   document.getElementById("discordPostBtn").disabled = true;
@@ -2015,24 +2053,51 @@ async function handlePDF(file) {
   pdfPages = [];
 
   try {
-    const buf = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page   = await pdf.getPage(i);
-      const vp     = page.getViewport({ scale: 2 });
-      const canvas = document.createElement("canvas");
-      canvas.width = vp.width; canvas.height = vp.height;
-      await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
-      pdfPages.push(await new Promise(r => canvas.toBlob(r, "image/png")));
-    }
+    pdfPages = await renderPDF(file);
     document.getElementById("discordPostBtn").disabled = false;
     document.getElementById("distBothBtn").style.display = "";
-    document.getElementById("pdfDropSub").textContent = `${pdf.numPages} page${pdf.numPages>1?"s":""} ready to post`;
-    toast(`✓ ${pdf.numPages} page${pdf.numPages>1?"s":""} loaded.`);
+    document.getElementById("pdfDropSub").textContent = `${pageCount(pdfPages.length)} ready to post`;
+    toast(`✓ ${pageCount(pdfPages.length)} loaded.`);
   } catch(e) {
     toast("Could not read PDF: " + e.message, "err");
     document.getElementById("pdfDropSub").textContent = "Each page posts as a PNG image";
   }
+}
+
+// ── Discord webhook API ──
+
+const DISCORD_CHUNK = 10; // max files per message
+const DISCORD_UNKNOWN_MESSAGE = 10008;
+
+function webhookId(url) { return (url.match(/\/webhooks\/(\d+)\//) || [])[1] || ""; }
+
+async function discordCall(method, msgId, body) {
+  const url = new URL(localStorage.getItem("discordWebhook") || "");
+  if (msgId) url.pathname = url.pathname.replace(/\/$/, "") + "/messages/" + msgId;
+  else url.searchParams.set("wait", "true"); // makes Discord return the new message's ID
+  const opts = { method };
+  if (body instanceof FormData) opts.body = body;
+  else if (body) { opts.body = JSON.stringify(body); opts.headers = { "Content-Type": "application/json" }; }
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url, opts);
+    if (r.status === 204) return null;
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) return j;
+    if (r.status === 429 && attempt < 3) { await new Promise(ok => setTimeout(ok, ((j.retry_after || 1) + 0.2) * 1000)); continue; }
+    const err = new Error(`Discord ${r.status}: ${j.message || r.statusText}`);
+    err.code = j.code;
+    throw err;
+  }
+}
+
+function pagesForm(content, pages, chunkIdx) {
+  const start = chunkIdx * DISCORD_CHUNK, chunk = pages.slice(start, start + DISCORD_CHUNK);
+  const names = chunk.map((_, j) => `page-${start + j + 1}.png`);
+  const fd = new FormData();
+  // On an edit, files not listed in attachments are removed from the message
+  fd.append("payload_json", JSON.stringify({ content, attachments: names.map((filename, id) => ({ id, filename })) }));
+  chunk.forEach((blob, j) => fd.append(`files[${j}]`, blob, names[j]));
+  return fd;
 }
 
 async function doDiscordPost(callerBtn) {
@@ -2041,33 +2106,214 @@ async function doDiscordPost(callerBtn) {
   if (!pdfPages.length) { toast("Load a PDF first.", "err"); return; }
 
   const msgText = document.getElementById("distDiscordText").value.trim();
+  const pages   = pdfPages;
+  const post    = {
+    tsMs: Date.now(), type: distDocType, date: document.getElementById("distDate").value.trim(),
+    by: (S.user && S.user.name) || S.sender.name || "", byEmail: (S.user && S.user.email) || "",
+    webhookId: webhookId(webhook), ids: [], pages: pages.length, status: "",
+  };
 
-  const origHTML = callerBtn.innerHTML;
-  callerBtn.disabled = true;
   callerBtn.textContent = "Posting…";
   document.getElementById("discordPostBtn").disabled = true;
   document.getElementById("distBothBtn").disabled = true;
 
   try {
-    const CHUNK = 10;
-    for (let i = 0; i < pdfPages.length; i += CHUNK) {
-      const chunk = pdfPages.slice(i, i + CHUNK);
-      const fd = new FormData();
-      fd.append("payload_json", JSON.stringify({ content: i === 0 ? msgText : "" }));
-      chunk.forEach((blob, j) => fd.append(`files[${j}]`, blob, `page-${i+j+1}.png`));
-      const r = await fetch(webhook, { method: "POST", body: fd });
-      if (!r.ok) { const t = await r.text(); throw new Error(`Discord ${r.status}: ${t}`); }
-      if (i + CHUNK < pdfPages.length) await new Promise(r => setTimeout(r, 500));
+    for (let c = 0; c * DISCORD_CHUNK < pages.length; c++) {
+      if (c) await new Promise(r => setTimeout(r, 500));
+      post.ids.push((await discordCall("POST", null, pagesForm(c === 0 ? msgText : "", pages, c))).id);
     }
     toast("✓ Posted to Discord.");
   } catch(e) {
-    toast("Failed: " + e.message, "err");
-  } finally {
-    callerBtn.innerHTML = origHTML;
-    callerBtn.disabled = false;
-    document.getElementById("discordPostBtn").disabled = false;
-    document.getElementById("distBothBtn").disabled = false;
+    toast((post.ids.length ? "Only part of the PDF posted: " : "Failed: ") + e.message, "err");
   }
+  if (post.ids.length) {
+    try { await recordPost(post); }
+    catch(e) { toast("The post is on Discord, but it couldn't be added to Recent Posts: " + e.message, "err"); }
+  }
+  updateDistButtons();
+  document.getElementById("discordPostBtn").disabled = false;
+  document.getElementById("distBothBtn").disabled = false;
+}
+
+// ── Recent Discord posts (logged in the sheet so any officer can fix one) ──
+
+const POSTS_SHOWN = 8;
+let discordPosts = [];
+let postEdit     = null; // { key, text, pages, fileName, busy }
+let postsError   = "";
+
+const postKey   = p => p.ids[0]; // the first message is never replaced, so its ID identifies the post
+const postToRow = p => [String(p.tsMs), new Date(p.tsMs).toLocaleString(), p.type, p.date, p.by, p.byEmail, p.webhookId, p.ids.join(","), String(p.pages), p.status];
+
+async function readPosts() {
+  const r = await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("discordposts!A:J")}`);
+  return (r.values || []).map((v, i) => ({
+    row: i + 1, tsMs: parseFloat(v[0]) || 0, type: v[2]||"", date: v[3]||"", by: v[4]||"", byEmail: v[5]||"",
+    webhookId: v[6]||"", ids: (v[7]||"").split(",").filter(Boolean), pages: parseInt(v[8]) || 0, status: v[9]||"",
+  })).slice(1).filter(p => p.ids.length);
+}
+
+async function loadPosts() {
+  if (!S.sheetId) return;
+  try { discordPosts = await readPosts(); postsError = ""; }
+  catch(e) {
+    // The tab doesn't exist until the first post
+    postsError = /unable to parse range/i.test(e.message) ? "" : "Couldn't load recent posts: " + e.message;
+  }
+  if (!postEdit) renderPosts();
+}
+
+async function recordPost(post) {
+  await ensureSheet("discordposts", POSTS_HEADERS);
+  await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("discordposts!A:J")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {method:"POST", body:{values:[postToRow(post)]}});
+  await loadPosts();
+}
+
+async function freshPost(key) {
+  const p = (await readPosts()).find(p => postKey(p) === key);
+  if (!p) throw new Error("This post is no longer in the sheet's discordposts tab.");
+  return p;
+}
+
+async function updatePostRow(p) {
+  await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent(`discordposts!A${p.row}:J${p.row}`)}?valueInputOption=RAW`, {method:"PUT", body:{values:[postToRow(p)]}});
+}
+
+async function markPostDeleted(key) {
+  const p = await freshPost(key);
+  p.status = "Deleted";
+  await updatePostRow(p);
+}
+
+function h(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function renderPosts() {
+  const list = document.getElementById("postList");
+  list.replaceChildren();
+  const shown  = discordPosts.filter(p => p.status !== "Deleted").sort((a,b) => b.tsMs - a.tsMs).slice(0, POSTS_SHOWN);
+  const myHook = webhookId(localStorage.getItem("discordWebhook") || "");
+  if (postsError) list.append(h("div", "post-empty", postsError));
+  else if (!shown.length) list.append(h("div", "post-empty", "Posts you make from here will show up in this list, where any officer can edit or delete them."));
+
+  shown.forEach(p => {
+    const row = h("div", "post-row"), top = h("div", "post-top"), info = h("div"), editing = postEdit && postEdit.key === postKey(p);
+    const when = new Date(p.tsMs).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
+    info.append(h("div", "post-title", `${p.type} ${p.date}`.trim()), h("div", "post-meta", [p.by, when, pageCount(p.pages)].filter(Boolean).join(" · ")));
+    top.append(info);
+    if (p.webhookId !== myHook) {
+      info.append(h("div", "post-meta", myHook ? "Posted with a different webhook, so it can't be edited here." : "Add the webhook URL in ⚙ to edit this post."));
+    } else if (!editing) {
+      const acts = h("div", "post-actions"), edit = h("button", "btn-sec", "Edit"), del = h("button", "btn-sec del", "Delete");
+      edit.disabled = del.disabled = !!postEdit;
+      edit.onclick = () => startPostEdit(p, acts);
+      del.onclick  = () => deletePost(p, acts);
+      acts.append(edit, del);
+      top.append(acts);
+    }
+    row.append(top);
+    if (editing) row.append(postEditor());
+    list.append(row);
+  });
+}
+
+function postEditor() {
+  const box = h("div", "post-edit"), ta = h("textarea", "dist-msg"), fileRow = h("div", "post-edit-file"), btns = h("div", "post-edit-btns");
+  ta.value = postEdit.text; ta.maxLength = 2000; ta.rows = 4; ta.setAttribute("aria-label", "Discord message");
+  ta.oninput = () => { postEdit.text = ta.value; };
+  const input = h("input"); input.type = "file"; input.accept = ".pdf,application/pdf"; input.style.display = "none";
+  const pick = h("button", "btn-sec", "Replace PDF");
+  pick.onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file || !canReadPDF(file)) return;
+    postEdit.busy = "Reading PDF…"; renderPosts();
+    try { postEdit.pages = await renderPDF(file); postEdit.fileName = file.name; }
+    catch(e) { toast("Could not read PDF: " + e.message, "err"); }
+    postEdit.busy = ""; renderPosts();
+  };
+  fileRow.append(pick, input, h("span", "", postEdit.pages ? `${postEdit.fileName} (${pageCount(postEdit.pages.length)})` : "Keeping the current pages"));
+  const save = h("button", "btn-primary", postEdit.busy || "Save changes"), cancel = h("button", "btn-sec", "Cancel");
+  save.onclick   = savePostEdit;
+  cancel.onclick = () => { postEdit = null; renderPosts(); };
+  [ta, pick, save, cancel].forEach(el => { el.disabled = !!postEdit.busy; });
+  btns.append(save, cancel);
+  box.append(ta, fileRow, btns);
+  return box;
+}
+
+// Someone removed the post in Discord itself: take it off the list
+async function handleMissingPost(key) {
+  toast("That post was already deleted in Discord.", "err");
+  await markPostDeleted(key).catch(() => {});
+}
+
+async function startPostEdit(p, acts) {
+  [...acts.children].forEach(b => { b.disabled = true; });
+  try {
+    const msg = await discordCall("GET", postKey(p));
+    if (!postEdit) postEdit = { key: postKey(p), text: msg.content || "", pages: null, fileName: "", busy: "" };
+    renderPosts();
+  } catch(e) {
+    if (e.code === DISCORD_UNKNOWN_MESSAGE) await handleMissingPost(postKey(p));
+    else toast("Couldn't open the post: " + e.message, "err");
+    await loadPosts();
+  }
+}
+
+async function savePostEdit() {
+  const { key, pages } = postEdit, text = postEdit.text.trim();
+  postEdit.busy = "Saving…"; renderPosts();
+  try {
+    if (pages) await replacePostPages(key, text, pages);
+    else await discordCall("PATCH", key, { content: text });
+    postEdit = null;
+    toast("✓ Discord post updated.");
+  } catch(e) {
+    if (e.code === DISCORD_UNKNOWN_MESSAGE) { postEdit = null; await handleMissingPost(key); }
+    else { postEdit.busy = ""; toast("Couldn't finish the update, try saving again: " + e.message, "err"); }
+  }
+  await loadPosts();
+  renderPosts();
+}
+
+async function replacePostPages(key, text, pages) {
+  const p = await freshPost(key), need = Math.ceil(pages.length / DISCORD_CHUNK);
+  try {
+    for (let c = 0; c < need; c++) {
+      const content = c === 0 ? text : "";
+      if (p.ids[c]) {
+        try { await discordCall("PATCH", p.ids[c], pagesForm(content, pages, c)); continue; }
+        catch(e) { if (c === 0 || e.code !== DISCORD_UNKNOWN_MESSAGE) throw e; }
+      }
+      p.ids[c] = (await discordCall("POST", null, pagesForm(content, pages, c))).id;
+    }
+    while (p.ids.length > need) { await deleteMessage(p.ids[p.ids.length - 1]); p.ids.pop(); }
+    p.pages = pages.length;
+  } finally {
+    await updatePostRow(p); // even after a failure, so a retry knows which messages exist
+  }
+}
+
+async function deleteMessage(id) {
+  try { await discordCall("DELETE", id); }
+  catch(e) { if (e.code !== DISCORD_UNKNOWN_MESSAGE) throw e; }
+}
+
+async function deletePost(p, acts) {
+  if (!confirm(`Delete the ${p.type} ${p.date} post from Discord for everyone?\n\nThis can't be undone.`)) return;
+  [...acts.children].forEach(b => { b.disabled = true; });
+  try {
+    const cur = await freshPost(postKey(p));
+    for (const id of [...cur.ids].reverse()) await deleteMessage(id);
+    await markPostDeleted(postKey(p));
+    toast("✓ Post deleted from Discord.");
+  } catch(e) { toast("Couldn't finish deleting: " + e.message, "err"); }
+  await loadPosts();
 }
 
 // Discord post
