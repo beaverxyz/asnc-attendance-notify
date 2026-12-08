@@ -1757,7 +1757,7 @@ function tryAutoSelectToday(){
 
 // ── Distribute tab ────────────────────────────────────────────────────────────
 
-const DIST_DEFAULT_RECIPIENTS = "edwin.romero@norcocollege.edu; achaudhry8@student.rccd.edu; akahlon1@student.rccd.edu; aazam2@student.rccd.edu; mali27@student.rccd.edu; caguilar101@student.rccd.edu; iaguilar47@student.rccd.edu; jgrewal2@student.rccd.edu; jyang42@student.rccd.edu; mkhan42@student.rccd.edu; adarcy2@student.rccd.edu; nsarwary1@student.rccd.edu; mdumlao1@student.rccd.edu; aogelle1@student.rccd.edu; atorres486@student.rccd.edu; ahernandez946@student.rccd.edu; cemerueh1@student.rccd.edu; jmorcos1@student.rccd.edu; skarathi2@student.rccd.edu; agonzalesg@student.rccd.edu; asrccd.trustee@rccd.edu";
+const DIST_DEFAULT_RECIPIENTS = "edwin.romero@norcocollege.edu; achaudhry8@student.rccd.edu; akahlon1@student.rccd.edu; aazam2@student.rccd.edu; mali27@student.rccd.edu; caguilar101@student.rccd.edu; iaguilar47@student.rccd.edu; jgrewal2@student.rccd.edu; jyang42@student.rccd.edu; mkhan42@student.rccd.edu; adarcy2@student.rccd.edu; nsarwary1@student.rccd.edu; mdumlao1@student.rccd.edu; atorres486@student.rccd.edu; ahernandez946@student.rccd.edu; cemerueh1@student.rccd.edu; jmorcos1@student.rccd.edu; skarathi2@student.rccd.edu; agonzalesg@student.rccd.edu; asrccd.trustee@rccd.edu";
 
 let distDocType = "Agenda";
 let pdfPages    = [];
@@ -1865,6 +1865,8 @@ for (const [group, fields] of Object.entries(DIST_GROUPS)) {
 }
 
 function initDistributePanel() {
+  // A saved list only counts while the default it was based on is unchanged, so default updates reach everyone
+  if (localStorage.getItem("distRecipientsBase") !== DIST_DEFAULT_RECIPIENTS) localStorage.removeItem("distRecipients");
   const saved = localStorage.getItem("distRecipients");
   document.getElementById("distRecipients").value = saved || DIST_DEFAULT_RECIPIENTS;
   const webhook = localStorage.getItem("discordWebhook") || "";
@@ -1959,6 +1961,7 @@ document.getElementById("distResetRecip").addEventListener("click", () => {
 document.getElementById("saveDistSettingsBtn").addEventListener("click", () => {
   localStorage.setItem("discordWebhook", document.getElementById("discordWebhook").value.trim());
   localStorage.setItem("distRecipients", document.getElementById("distRecipients").value);
+  localStorage.setItem("distRecipientsBase", DIST_DEFAULT_RECIPIENTS);
   document.getElementById("distSettingsPanel").classList.remove("open");
   toast("Distribution settings saved.");
 });
