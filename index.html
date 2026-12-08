@@ -1081,7 +1081,6 @@ function populateDates() {
   S.selectedDateLbl=first?first.lbl:null;
   S.cellValue="";fetchCell();updatePreview();
   tryAutoSelectToday();
-  syncAttendanceToDistDate();
 }
 
 meetingSel.addEventListener("change",()=>{
@@ -1672,7 +1671,27 @@ function mmddyyyyToNaturalLabel(s){
 function syncAttendanceToDistDate(){
   if(S.selectedTab!=="senate"||!S.selectedDateLbl) return;
   const fmt=naturalLabelToMMDDYYYY(S.selectedDateLbl);
-  if(fmt){ document.getElementById("distDate").value=fmt; autoDetectDocType(); }
+  if(fmt) setDistDate(fmt);
+}
+
+// Friday of the current Sun–Sat week
+function thisWeeksFriday(){
+  const d=new Date();
+  d.setHours(0,0,0,0);
+  d.setDate(d.getDate()+(5-d.getDay()));
+  return d;
+}
+
+function toMMDDYYYY(d){
+  return String(d.getMonth()+1).padStart(2,"0")+"/"+String(d.getDate()).padStart(2,"0")+"/"+d.getFullYear();
+}
+
+// Re-detects the type only when the date changes, so a manual Agenda/Minutes pick survives data reloads
+function setDistDate(val){
+  const el=document.getElementById("distDate");
+  if(el.value===val) return;
+  el.value=val;
+  autoDetectDocType();
 }
 
 // Sync distDate field → attendance senate date picker
@@ -1692,18 +1711,17 @@ function syncDistDateToAttendance(){
 // For senate tab: auto-select this week's Friday (Sun–Sat week), overriding memory
 function tryAutoSelectToday(){
   if(S.selectedTab!=="senate") return;
-  const now=new Date();
-  const fri=new Date(now);
-  fri.setDate(now.getDate()+(5-now.getDay())); // 5=Fri; negative offset lands on last Fri (Sat)
+  const fri=thisWeeksFriday();
   const friLbl=_MONTHS[fri.getMonth()]+" "+_ordinal(fri.getDate());
   const match=[...dateSel.options].find(o=>o.text===friLbl);
-  if(!match||dateSel.value===match.value) return;
+  if(!match) return;
+  setDistDate(toMMDDYYYY(fri));
+  if(dateSel.value===match.value) return;
   dateSel.value=match.value;
   S.selectedColIdx=parseInt(match.value);
   S.selectedDateLbl=match.text;
   localStorage.setItem("lastDateLbl",S.selectedDateLbl);
   S.cellValue="";fetchCell();updatePreview();updateWriteBtn();
-  syncAttendanceToDistDate();
 }
 
 // ── Distribute tab ────────────────────────────────────────────────────────────
@@ -1719,18 +1737,20 @@ function initDistributePanel() {
   document.getElementById("distRecipients").value = saved || DIST_DEFAULT_RECIPIENTS;
   const webhook = localStorage.getItem("discordWebhook") || "";
   document.getElementById("discordWebhook").value = webhook;
-  const distDateEl = document.getElementById("distDate");
-  if (!distDateEl.value) {
-    const synced = S.selectedTab==="senate" && S.selectedDateLbl ? naturalLabelToMMDDYYYY(S.selectedDateLbl) : "";
-    if (synced) {
-      distDateEl.value = synced;
-    } else {
-      const t = new Date();
-      distDateEl.value = String(t.getMonth()+1).padStart(2,"0")+"/"+String(t.getDate()).padStart(2,"0")+"/"+t.getFullYear();
-    }
-  }
+  refreshDistDefaults();
+}
+
+// Runs once per calendar day, so a page left open since Tuesday still flips to Minutes on Friday
+let distDefaultsDay = "";
+function refreshDistDefaults() {
+  const today = new Date().toDateString();
+  if (distDefaultsDay === today) return;
+  distDefaultsDay = today;
+  document.getElementById("distDate").value = toMMDDYYYY(thisWeeksFriday());
   autoDetectDocType();
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshDistDefaults(); });
+window.addEventListener("focus", refreshDistDefaults);
 
 function switchAppTab(tab) {
   document.getElementById("attendancePanel").style.display = tab === "attendance" ? "" : "none";
@@ -1778,12 +1798,14 @@ function autoDetectDocType() {
   if (!m) return;
   const dateVal = new Date(parseInt(m[3]), parseInt(m[1])-1, parseInt(m[2]));
   const today   = new Date(); today.setHours(0,0,0,0);
-  setDistDocType(dateVal >= today ? "Agenda" : "Minutes");
+  setDistDocType(dateVal > today ? "Agenda" : "Minutes"); // meeting day itself = Minutes
 }
 
 // Doc type toggle
 document.getElementById("distTypeAgenda").addEventListener("click",  () => setDistDocType("Agenda"));
 document.getElementById("distTypeMinutes").addEventListener("click", () => setDistDocType("Minutes"));
+
+refreshDistDefaults();
 
 // Distribute date → auto-detect type + sync attendance tab date picker
 document.getElementById("distDate").addEventListener("change", () => {
