@@ -583,8 +583,9 @@ function gisLoaded() {
   tokenClient = google.accounts.oauth2.initTokenClient({
     client_id: CLIENT_ID,
     scope: SCOPE,
-    callback: onToken,
-    error_callback: () => {
+    callback: resp => tokenRenewal ? tokenRenewal.done(resp) : onToken(resp),
+    error_callback: err => {
+      if (tokenRenewal) { tokenRenewal.fail(err); return; }
       // Silent auth failed — fall back to showing sign-in screen
       document.getElementById("authResumingView").style.display = "none";
       document.getElementById("authSignInView").style.display = "";
@@ -628,16 +629,31 @@ function onToken(resp) {
   afterAuth();
 }
 
+function hasToken() {
+  if (S.token && Date.now() < S.tokenExpiry) return true;
+  const cached = localStorage.getItem("gToken");
+  const expiry = parseInt(localStorage.getItem("gExpiry") || "0");
+  if (!cached || Date.now() >= expiry) return false;
+  S.token = cached; S.tokenExpiry = expiry;
+  return true;
+}
+
+// Renewing opens a Google popup, which browsers block unless it directly follows a click
+let tokenRenewal = null; // shared, so simultaneous requests wait on one popup
 function ensureToken() {
-  return new Promise((resolve, reject) => {
-    if (S.token && Date.now() < S.tokenExpiry) { resolve(); return; }
-    const cached = localStorage.getItem("gToken");
-    const expiry  = parseInt(localStorage.getItem("gExpiry") || "0");
-    if (cached && Date.now() < expiry) {
-      S.token = cached; S.tokenExpiry = expiry; resolve(); return;
-    }
-    tokenClient.callback = resp => {
-      if (resp.error) { reject(new Error(resp.error)); return; }
+  if (hasToken()) return Promise.resolve();
+  if (tokenRenewal) return tokenRenewal.promise;
+  const renewal = tokenRenewal = {};
+  renewal.promise = new Promise((resolve, reject) => {
+    renewal.fail = () => {
+      clearTimeout(renewal.timer);
+      if (tokenRenewal === renewal) tokenRenewal = null;
+      reject(new Error("Your Google sign-in expired. Click ↺ at the top to reconnect, and allow popups if asked."));
+    };
+    renewal.done = resp => {
+      if (resp.error) { renewal.fail(); return; }
+      clearTimeout(renewal.timer);
+      tokenRenewal = null;
       S.token = resp.access_token;
       S.tokenExpiry = Date.now() + (resp.expires_in - 60) * 1000;
       localStorage.setItem("gToken",   S.token);
@@ -645,8 +661,11 @@ function ensureToken() {
       localStorage.setItem("scopeVer", SCOPE_VER);
       resolve();
     };
-    tokenClient.requestAccessToken({ prompt: "" });
+    renewal.timer = setTimeout(renewal.fail, 60000);
   });
+  try { tokenClient.requestAccessToken({ prompt: "", login_hint: localStorage.getItem("gUserEmail") || "" }); }
+  catch(e) { renewal.fail(); }
+  return renewal.promise;
 }
 
 document.getElementById("signInBtn").addEventListener("click", () => {
@@ -2104,6 +2123,8 @@ async function doDiscordPost(callerBtn) {
   const webhook = localStorage.getItem("discordWebhook") || "";
   if (!webhook) { toast("Save a webhook URL in Settings first.", "err"); return; }
   if (!pdfPages.length) { toast("Load a PDF first.", "err"); return; }
+  // Reconnect before posting, so a post can't go out without being logged
+  try { await ensureToken(); } catch(e) { toast("Nothing was posted. " + e.message, "err"); return; }
 
   const msgText = document.getElementById("distDiscordText").value.trim();
   const pages   = pdfPages;
@@ -2128,7 +2149,7 @@ async function doDiscordPost(callerBtn) {
   }
   if (post.ids.length) {
     try { await recordPost(post); }
-    catch(e) { toast("The post is on Discord, but it couldn't be added to Recent Posts: " + e.message, "err"); }
+    catch(e) { toast("The post is on Discord, but isn't in the sheet yet. The app will retry when you click ↺ or reopen this tab. " + e.message, "err"); }
   }
   updateDistButtons();
   document.getElementById("discordPostBtn").disabled = false;
@@ -2153,19 +2174,47 @@ async function readPosts() {
   })).slice(1).filter(p => p.ids.length);
 }
 
+// Posts that reached Discord but haven't reached the sheet, kept in this browser until they do
+function unsavedPosts() {
+  try { return JSON.parse(localStorage.getItem("unsavedPosts")) || []; } catch(e) { return []; }
+}
+function setUnsavedPosts(list) { localStorage.setItem("unsavedPosts", JSON.stringify(list)); }
+
+let postsSaving = null; // shared, so two refreshes can't log the same post twice
+function saveUnsavedPosts() {
+  if (!postsSaving) postsSaving = writeUnsavedPosts().finally(() => { postsSaving = null; });
+  return postsSaving;
+}
+
+async function writeUnsavedPosts() {
+  let mine;
+  while ((mine = unsavedPosts().find(p => p.sheetId === S.sheetId))) {
+    await ensureSheet("discordposts", POSTS_HEADERS);
+    if (!(await readPosts()).some(p => postKey(p) === postKey(mine))) {
+      await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("discordposts!A:J")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {method:"POST", body:{values:[postToRow(mine)]}});
+    }
+    setUnsavedPosts(unsavedPosts().filter(p => postKey(p) !== postKey(mine)));
+  }
+}
+
 async function loadPosts() {
   if (!S.sheetId) return;
-  try { discordPosts = await readPosts(); postsError = ""; }
-  catch(e) {
+  const list = document.getElementById("postList");
+  if (!list.childElementCount) list.append(h("div", "post-empty", "Loading…"));
+  try {
+    await saveUnsavedPosts();
+    discordPosts = await readPosts();
+    postsError = "";
+  } catch(e) {
     // The tab doesn't exist until the first post
-    postsError = /unable to parse range/i.test(e.message) ? "" : "Couldn't load recent posts: " + e.message;
+    postsError = /unable to parse range/i.test(e.message) ? "" : "Couldn't load recent posts. " + e.message;
   }
   if (!postEdit) renderPosts();
 }
 
 async function recordPost(post) {
-  await ensureSheet("discordposts", POSTS_HEADERS);
-  await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("discordposts!A:J")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {method:"POST", body:{values:[postToRow(post)]}});
+  setUnsavedPosts([...unsavedPosts(), { ...post, sheetId: S.sheetId }]);
+  await saveUnsavedPosts();
   await loadPosts();
 }
 
@@ -2321,6 +2370,12 @@ document.getElementById("discordPostBtn").addEventListener("click", function() {
 
 // Both: email + discord
 document.getElementById("distBothBtn").addEventListener("click", async function() {
+  if (!hasToken()) {
+    // The sign-in popup uses up this click, so the email draft would be blocked
+    try { await ensureToken(); toast("Reconnected to Google. Nothing was sent yet, so click again."); }
+    catch(e) { toast("Nothing was sent. " + e.message, "err"); }
+    return;
+  }
   if (!openDistMailto()) return;
   toast("✓ Email client opened — attach the PDF before sending.");
   await doDiscordPost(this);
