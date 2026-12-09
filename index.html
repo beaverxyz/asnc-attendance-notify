@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ASNC Attendance Notify</title>
+<link rel="preconnect" href="https://asnc-app.dominospizzeriaca.workers.dev" crossorigin>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:"Google Sans",Arial,sans-serif;font-size:13px;background:#111;color:#e8e8e8;min-height:100vh}
@@ -569,6 +570,15 @@ function readKey(text) {
   return (text.match(/#key=([\w-]+)/) || text.trim().match(/^([\w-]{20,})$/) || [])[1] || "";
 }
 
+function saveKey(key) {
+  localStorage.removeItem("me");
+  localStorage.setItem("accessKey", key);
+}
+function forgetKey() {
+  localStorage.removeItem("me");
+  localStorage.removeItem("accessKey");
+}
+
 function showLinkScreen(msg) {
   document.getElementById("app").classList.remove("active");
   document.getElementById("authResumingView").style.display = "none";
@@ -580,23 +590,40 @@ function showLinkScreen(msg) {
 async function start() {
   const linkKey = readKey(location.hash);
   if (linkKey) {
-    localStorage.setItem("accessKey", linkKey);
+    saveKey(linkKey);
     history.replaceState(null, "", location.pathname + location.search); // keep the code out of the address bar and history
   }
   if (!localStorage.getItem("accessKey")) { showLinkScreen(); return; }
+  // Open right away as whoever used this browser last, and check with the server at the same time
+  const known = localStorage.getItem("me");
+  if (known) {
+    setMe(JSON.parse(known));
+    showApp();
+    apiFetch(`${API}/me`).then(me => {
+      if (JSON.stringify(me) === known) return;
+      localStorage.setItem("me", JSON.stringify(me));
+      location.reload();
+    }).catch(() => {});
+    return;
+  }
   document.getElementById("authLinkView").style.display = "none";
   document.getElementById("authResumingView").style.display = "";
   show("authErr", "");
   try {
     const me = await apiFetch(`${API}/me`);
-    S.user = { email: me.email, name: me.name };
-    S.sheetId = me.sheetId;
+    localStorage.setItem("me", JSON.stringify(me));
+    setMe(me);
   } catch(e) {
     if (localStorage.getItem("accessKey")) showLinkScreen("Couldn't connect. Check your internet and refresh the page. (" + e.message + ")");
     return;
   }
+  showApp();
+}
+
+function setMe(me) {
+  S.user = { email: me.email, name: me.name };
+  S.sheetId = me.sheetId;
   updateHeaderUser();
-  await showApp();
 }
 
 window.addEventListener("hashchange", () => { if (readKey(location.hash)) location.reload(); });
@@ -605,21 +632,16 @@ document.getElementById("linkBtn").addEventListener("click", () => {
   const input = document.getElementById("linkInput"), key = readKey(input.value);
   if (!key) { show("authErr", "That doesn't look like a private link."); return; }
   input.value = "";
-  localStorage.setItem("accessKey", key);
+  saveKey(key);
   start();
 });
 document.getElementById("linkInput").addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("linkBtn").click(); });
 
-async function showApp() {
+function showApp() {
   switchScreen(null);
   document.getElementById("app").classList.add("active");
-  await loadSettings();
-  fillSenderFields();
-  await loadChangelogFromSheet();
-  renderCL();
   loadData();
-  const savedTab = localStorage.getItem("activeAppTab");
-  if (savedTab === "distribute") switchAppTab("distribute");
+  if (localStorage.getItem("activeAppTab") === "distribute") switchAppTab("distribute");
 }
 
 // ── User info & cloud settings ────────────────────────────────────────────────
@@ -636,27 +658,39 @@ function updateHeaderUser() {
 
 function signOut() {
   if (!confirm("Sign out of this browser?\n\nYou'll need your private link to get back in.")) return;
-  localStorage.removeItem("accessKey");
+  forgetKey();
   location.reload();
 }
 
-async function ensureSheet(title, headers) {
+async function fetchTitles() {
   const meta = await apiFetch(`${API}/${S.sheetId}?fields=sheets.properties.title`);
-  if (meta.sheets.some(s => s.properties.title === title)) return;
+  return S.titles = meta.sheets.map(s => s.properties.title);
+}
+
+async function ensureSheet(title, headers) {
+  if ((S.titles || await fetchTitles()).includes(title)) return;
+  if ((await fetchTitles()).includes(title)) return; // someone else may have just made it
   await apiFetch(`${API}/${S.sheetId}:batchUpdate`, {method:"POST", body:{requests:[{addSheet:{properties:{title}}}]}});
   const range = `${title}!A1:${colLetter(headers.length)}1`;
   await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`, {method:"PUT", body:{values:[headers]}});
+  S.titles.push(title);
 }
 
-async function loadSettings() {
-  if (!S.user || !S.sheetId) return;
-  try {
-    await ensureSheet("settings", SETTINGS_HEADERS);
-    const r = await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("settings!A:F")}`);
-    const rows = r.values || [];
-    const row = rows.find((r, i) => i > 0 && (r[0]||"").toLowerCase() === S.user.email.toLowerCase());
-    if (row) S.sender = { name:row[1]||"", title:row[2]||"", org:row[3]||"", email:row[4]||"", phone:row[5]||"" };
-  } catch(e) { console.warn("loadSettings:", e); }
+// Runs a write to one of the app's own tabs, recreating the tab if it was deleted since the page loaded
+async function withSheet(title, headers, write) {
+  await ensureSheet(title, headers);
+  try { return await write(); }
+  catch(e) {
+    if (!/unable to parse range/i.test(e.message)) throw e;
+    S.titles = null;
+    await ensureSheet(title, headers);
+    return write();
+  }
+}
+
+function readSettings(rows) {
+  const row = rows.find((r, i) => i > 0 && (r[0]||"").toLowerCase() === S.user.email.toLowerCase());
+  if (row) S.sender = { name:row[1]||"", title:row[2]||"", org:row[3]||"", email:row[4]||"", phone:row[5]||"" };
 }
 
 async function saveSettings() {
@@ -664,8 +698,7 @@ async function saveSettings() {
   S.sender = { name:$v("sName"), title:$v("sTitle"), org:$v("sOrg"), email:$v("sEmail"), phone:$v("sPhone") };
   renderDistMessages();
   try {
-    await ensureSheet("settings", SETTINGS_HEADERS);
-    const r = await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("settings!A:A")}`);
+    const r = await withSheet("settings", SETTINGS_HEADERS, () => apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("settings!A:A")}`));
     const rows = r.values || [];
     let updateRow = -1;
     for (let i = 1; i < rows.length; i++) {
@@ -682,48 +715,43 @@ async function saveSettings() {
   } catch(e) { toast("Could not save settings: "+e.message, "err"); }
 }
 
-async function loadChangelogFromSheet() {
+function readChangelog(rows) {
   S.changelog = [];
-  if (!S.sheetId) return;
-  try {
-    const r = await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("changelog!A:O")}`);
-    const rows = r.values || [];
-    if (rows.length > 0 && rows[0].length < CHANGELOG_HEADERS.length) {
-      await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("changelog!A1:O1")}?valueInputOption=USER_ENTERED`, {method:"PUT", body:{values:[CHANGELOG_HEADERS]}});
-    }
-    if (rows.length < 2) return;
-    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-    const allRows = rows.slice(1).map(row => ({
-      row,
-      tsMs:   parseFloat(row[14]||"0"),
-      action: row[9]||"",
-      key:    `${row[1]}||${row[12]}||${parseInt(row[13]||"0")}||${row[4]}`,
-    })).filter(r => r.tsMs > cutoff);
+  if (rows.length > 0 && rows[0].length < CHANGELOG_HEADERS.length) {
+    apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("changelog!A1:O1")}?valueInputOption=USER_ENTERED`, {method:"PUT", body:{values:[CHANGELOG_HEADERS]}}).catch(() => {});
+  }
+  if (rows.length < 2) return;
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const allRows = rows.slice(1).map(row => ({
+    row,
+    tsMs:   parseFloat(row[14]||"0"),
+    action: row[9]||"",
+    key:    `${row[1]}||${row[12]}||${parseInt(row[13]||"0")}||${row[4]}`,
+  })).filter(r => r.tsMs > cutoff);
 
-    const entries = [];
-    allRows.forEach(r => {
-      if (r.action !== "Write") return;
-      const laterRevert = allRows.some(r2 => r2.action==="Revert" && r2.key===r.key && r2.tsMs>r.tsMs);
-      const row = r.row;
-      entries.push({
-        officer:     { name: row[1]||"", position: row[2]||"" },
-        tab:         row[12]||"",
-        colIndex:    parseInt(row[13]||"0"),
-        dateDisplay: row[4]||"",
-        oldValue:    row[5]==="∅" ? "" : (row[5]||""),
-        codeValue:   row[6]||"",
-        totalBefore: parseFloat(row[7]||"0"),
-        newTotal:    parseFloat(row[8]||"0"),
-        loggedBy:    row[10]||"?",
-        timestamp:   row[0]||"",
-        tsMs:        r.tsMs,
-        status:      laterRevert ? "reverted" : "done",
-        confirming:  false,
-      });
+  const entries = [];
+  allRows.forEach(r => {
+    if (r.action !== "Write") return;
+    const laterRevert = allRows.some(r2 => r2.action==="Revert" && r2.key===r.key && r2.tsMs>r.tsMs);
+    const row = r.row;
+    entries.push({
+      officer:     { name: row[1]||"", position: row[2]||"" },
+      tab:         row[12]||"",
+      colIndex:    parseInt(row[13]||"0"),
+      dateDisplay: row[4]||"",
+      oldValue:    row[5]==="∅" ? "" : (row[5]||""),
+      codeValue:   row[6]||"",
+      totalBefore: parseFloat(row[7]||"0"),
+      newTotal:    parseFloat(row[8]||"0"),
+      loggedBy:    row[10]||"?",
+      timestamp:   row[0]||"",
+      tsMs:        r.tsMs,
+      status:      laterRevert ? "reverted" : "done",
+      confirming:  false,
     });
-    entries.sort((a,b) => b.tsMs - a.tsMs);
-    S.changelog = entries;
-  } catch(e) {}
+  });
+  entries.sort((a,b) => b.tsMs - a.tsMs);
+  S.changelog = entries;
 }
 
 // ── Setup ─────────────────────────────────────────────────────────────────────
@@ -739,7 +767,7 @@ async function apiFetch(url, opts = {}) {
   if (!r.ok) {
     const e = await r.json().catch(()=>({}));
     if (e.error && e.error.reason === "BAD_KEY") {
-      localStorage.removeItem("accessKey");
+      forgetKey();
       showLinkScreen(e.error.message);
     }
     throw new Error((e.error && e.error.message) || r.statusText);
@@ -755,23 +783,35 @@ function colLetter(n) {
 
 // ── Data loading ──────────────────────────────────────────────────────────────
 
+// Everything the app shows, in one request. Last time's tab names let it go out
+// without waiting for the current names, and it's redone if they turn out to have changed.
+async function fetchEverything() {
+  const getBatch = titles => apiFetch(`${API}/${S.sheetId}/values:batchGet?` + titles
+    .filter(t => !["info","discordposts"].includes(t.toLowerCase()))
+    .map(t => "ranges=" + encodeURIComponent(`'${t}'!A:Z`)).join("&"));
+  const key = "titles:" + S.sheetId, remembered = localStorage.getItem(key);
+  const early = remembered && getBatch(JSON.parse(remembered)).catch(() => null);
+  const titles = await fetchTitles(), current = JSON.stringify(titles);
+  localStorage.setItem(key, current);
+  return { titles, batch: (remembered === current && await early) || await getBatch(titles) };
+}
+
 async function loadData() {
   setLoading(true);
   try {
-    const meta = await apiFetch(`${API}/${S.sheetId}?fields=sheets.properties.title`);
-    const allTabs = meta.sheets.map(s => s.properties.title);
-    S.tabs = allTabs.filter(n => !SKIP.includes(n.toLowerCase()));
+    const { titles, batch } = await fetchEverything();
+    S.tabs = titles.filter(n => !SKIP.includes(n.toLowerCase()));
     S.tabLabels = S.tabs.map(t => tabDisplay(t)[0]);
-
-    const ranges = ["main!A:Z", ...S.tabs.map(t => `'${t}'!A:Z`)];
-    const enc    = ranges.map(r => "ranges=" + encodeURIComponent(r)).join("&");
-    const batch  = await apiFetch(`${API}/${S.sheetId}/values:batchGet?${enc}`);
 
     const bySheet = {};
     (batch.valueRanges || []).forEach(vr => {
       const name = vr.range.split("!")[0].replace(/'/g,"");
       bySheet[name] = vr.values || [];
     });
+
+    readSettings(bySheet["settings"] || []);
+    readChangelog(bySheet["changelog"] || []);
+    renderCL();
 
     S.roster = [];
     (bySheet["main"] || []).slice(8).forEach(row => {
@@ -803,7 +843,7 @@ async function loadData() {
         const name = String(row[2]||"").replace(/\s+/g," ").trim();
         officerRows[name.toLowerCase()] = i + 1;
       });
-      S.tabData[tab] = { headers, officerRows };
+      S.tabData[tab] = { headers, officerRows, rows };
     });
 
     populateUI();
@@ -1051,20 +1091,26 @@ document.getElementById("codeSel").addEventListener("change",()=>{
 
 let cellTimer=null;
 function fetchCell() {
-  if(!S.selectedOfficer||!S.selectedTab||!S.selectedColIdx) return;
   clearTimeout(cellTimer);
-  cellTimer=setTimeout(async()=>{
-    const td=S.tabData[S.selectedTab];
-    if(!td) return;
-    const rowIdx=td.officerRows[S.selectedOfficer.name.toLowerCase()];
-    if(!rowIdx) return;
-    const range=`'${S.selectedTab}'!${colLetter(S.selectedColIdx)}${rowIdx}`;
+  const td=S.tabData[S.selectedTab], col=S.selectedColIdx;
+  const rowIdx=td&&S.selectedOfficer&&td.officerRows[S.selectedOfficer.name.toLowerCase()];
+  if(!rowIdx||!col) return;
+  S.cellValue=(td.rows[rowIdx-1]||[])[col-1]||""; // what we loaded, until the live value arrives
+  const range=`'${S.selectedTab}'!${colLetter(col)}${rowIdx}`;
+  const mine=cellTimer=setTimeout(async()=>{
     try {
       const r=await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent(range)}`);
-      S.cellValue=((r.values||[[]])[0]||[])[0]||"";
+      if(cellTimer!==mine) return; // the selection or the cell changed while waiting
+      const v=((r.values||[[]])[0]||[])[0]||"";
+      setLoadedCell(td,rowIdx,col,v);
+      S.cellValue=v;
       updatePreview();
     } catch(e){}
-  },350);
+  },150);
+}
+
+function setLoadedCell(td,rowIdx,col,value) {
+  (td.rows[rowIdx-1]=td.rows[rowIdx-1]||[])[col-1]=value;
 }
 
 // ── Preview ───────────────────────────────────────────────────────────────────
@@ -1130,6 +1176,7 @@ function openMailto(em) {
 function applyWrite(pw) {
   S.selectedOfficer.total=pw.newTotal;
   document.getElementById("officerDetail").textContent="Current total: "+pw.newTotal+" pts  ·  "+pw.officer.email;
+  clearTimeout(cellTimer);cellTimer=null;
   S.cellValue=pw.codeValue;
   updatePreview();
   doWrite(pw);
@@ -1176,6 +1223,7 @@ async function doWrite(pw) {
     await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,{
       method:"PUT",body:{values:[[pw.codeValue]]}
     });
+    setLoadedCell(td,rowIdx,pw.colIndex,pw.codeValue);
     toast("✓ "+pw.codeValue+" written — new total: "+pw.newTotal+" pts");
     addCL(pw,"done");
     writeChangelog(pw.officer.name,pw.officer.position,pw.tab,pw.dateDisplay,oldVal,pw.codeValue,pw.totalBefore,pw.newTotal,"Write",pw.colIndex);
@@ -1196,6 +1244,7 @@ async function doRevert(entry) {
     await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,{
       method:"PUT",body:{values:[[entry.oldValue||""]]}
     });
+    setLoadedCell(td,rowIdx,entry.colIndex,entry.oldValue||"");
     entry.status="reverted";
     const live=S.roster.find(r=>r.name===entry.officer.name);
     if(live) live.total=entry.totalBefore;
@@ -1216,16 +1265,15 @@ async function doRevert(entry) {
 
 async function writeChangelog(name,pos,tab,date,oldVal,newVal,before,after,action,colIdx) {
   try {
-    await ensureSheet("changelog", CHANGELOG_HEADERS);
     const now=new Date();
     const ts=(now.getMonth()+1)+"/"+now.getDate()+"  "+now.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
     const loggedBy=(S.user&&S.user.name||S.sender.name||"").split(" ")[0]||"?";
     const loggedByEmail=(S.user&&S.user.email)||"";
     const tsMs=Date.now();
-    await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("changelog!A:O")}:append?valueInputOption=USER_ENTERED`,{
+    await withSheet("changelog",CHANGELOG_HEADERS,()=>apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("changelog!A:O")}:append?valueInputOption=USER_ENTERED`,{
       method:"POST",
       body:{values:[[ts,name,pos,tabDisplay(tab)[0],date,oldVal||"∅",newVal,before,after,action,loggedBy,loggedByEmail,tab,colIdx||"",tsMs]]}
-    });
+    }));
   } catch(e){ console.warn("Changelog write failed:",e); }
 }
 
@@ -1516,7 +1564,7 @@ async function writeQueueEntry(i) {
 // ── Toolbar ───────────────────────────────────────────────────────────────────
 
 document.getElementById("reloadBtn").addEventListener("click",async()=>{
-  await loadChangelogFromSheet();renderCL();loadData();
+  loadData();
   if(document.getElementById("distributePanel").style.display!=="none") loadPosts();
 });
 document.getElementById("resetBtn").addEventListener("click",()=>{
@@ -2065,8 +2113,7 @@ function saveUnsavedPosts() {
 async function writeUnsavedPosts() {
   let mine;
   while ((mine = unsavedPosts().find(p => p.sheetId === S.sheetId))) {
-    await ensureSheet("discordposts", POSTS_HEADERS);
-    if (!(await readPosts()).some(p => postKey(p) === postKey(mine))) {
+    if (!(await withSheet("discordposts", POSTS_HEADERS, readPosts)).some(p => postKey(p) === postKey(mine))) {
       await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent("discordposts!A:J")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {method:"POST", body:{values:[postToRow(mine)]}});
     }
     setUnsavedPosts(unsavedPosts().filter(p => postKey(p) !== postKey(mine)));
