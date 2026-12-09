@@ -424,7 +424,7 @@ select:focus{outline:none;border-color:#2d6a4f}
       <div class="settings-panel" id="distSettingsPanel">
         <div style="font-size:12px;font-weight:700;color:#9ca3af;margin-bottom:4px">Distribution Settings</div>
         <div class="settings-row">
-          <div class="settings-lbl">Discord Webhook URL</div>
+          <div class="settings-lbl">Discord Webhook URL (leave blank for the shared one)</div>
           <input class="settings-input" id="discordWebhook" placeholder="https://discord.com/api/webhooks/…" type="password">
         </div>
         <div class="settings-row" style="margin-top:4px">
@@ -548,7 +548,7 @@ function tabDisplay(t) {
 // ── State ─────────────────────────────────────────────────────────────────────
 
 const S = {
-  sheetId: null,
+  sheetId: null, sharedWebhook: "",
   roster: [], tabs: [], tabLabels: [],
   tabData: {},
   selectedOfficer: null, selectedTab: null,
@@ -623,6 +623,7 @@ async function start() {
 function setMe(me) {
   S.user = { email: me.email, name: me.name };
   S.sheetId = me.sheetId;
+  S.sharedWebhook = me.webhook || "";
   updateHeaderUser();
 }
 
@@ -847,7 +848,7 @@ async function loadData() {
     });
 
     populateUI();
-    if (localStorage.getItem("discordWebhook")) loadPdfJs().catch(() => {}); // ready before they pick a PDF
+    if (getWebhook()) loadPdfJs().catch(() => {}); // ready before they pick a PDF
   } catch(e) {
     toast("Load failed: " + e.message, "err");
   }
@@ -1839,8 +1840,9 @@ function initDistributePanel() {
   if (localStorage.getItem("distRecipientsBase") !== DIST_DEFAULT_RECIPIENTS) localStorage.removeItem("distRecipients");
   const saved = localStorage.getItem("distRecipients");
   document.getElementById("distRecipients").value = saved || DIST_DEFAULT_RECIPIENTS;
-  const webhook = localStorage.getItem("discordWebhook") || "";
-  document.getElementById("discordWebhook").value = webhook;
+  const hookInput = document.getElementById("discordWebhook");
+  hookInput.value = localStorage.getItem("discordWebhook") || "";
+  hookInput.placeholder = S.sharedWebhook ? "Using the shared ASNC webhook" : "https://discord.com/api/webhooks/…";
   refreshDistDefaults();
   loadPosts();
 }
@@ -2067,10 +2069,12 @@ async function handlePDF(file) {
 const DISCORD_CHUNK = 10; // max files per message
 const DISCORD_UNKNOWN_MESSAGE = 10008;
 
+// One saved in this browser wins over the shared one, so a test channel can still be used
+function getWebhook() { return localStorage.getItem("discordWebhook") || S.sharedWebhook || ""; }
 function webhookId(url) { return (url.match(/\/webhooks\/(\d+)\//) || [])[1] || ""; }
 
 async function discordCall(method, msgId, body) {
-  const url = new URL(localStorage.getItem("discordWebhook") || "");
+  const url = new URL(getWebhook());
   if (msgId) url.pathname = url.pathname.replace(/\/$/, "") + "/messages/" + msgId;
   else url.searchParams.set("wait", "true"); // makes Discord return the new message's ID
   const opts = { method };
@@ -2099,7 +2103,7 @@ function pagesForm(content, pages, chunkIdx) {
 }
 
 async function doDiscordPost(callerBtn) {
-  const webhook = localStorage.getItem("discordWebhook") || "";
+  const webhook = getWebhook();
   if (!webhook) { toast("Save a webhook URL in Settings first.", "err"); return; }
   if (!pdfPages.length) { toast("Load a PDF first.", "err"); return; }
   // Check the connection before posting, so a post can't go out without being logged
@@ -2224,7 +2228,7 @@ function renderPosts() {
   list.replaceChildren();
   const shown  = discordPosts.filter(p => p.status !== "Deleted").sort((a,b) => b.tsMs - a.tsMs)
     .filter((p, i) => i < POSTS_SHOWN || postKey(p) === addedPostKey);
-  const myHook = webhookId(localStorage.getItem("discordWebhook") || "");
+  const myHook = webhookId(getWebhook());
   if (postsError) list.append(h("div", "post-empty", postsError));
   else if (!shown.length) list.append(h("div", "post-empty", "Posts you make from here will show up in this list, where any officer can edit or delete them."));
 
@@ -2352,7 +2356,7 @@ document.getElementById("oldPostToggle").addEventListener("click", () => {
 });
 
 document.getElementById("oldPostAdd").addEventListener("click", async function() {
-  const input = document.getElementById("oldPostLinks"), webhook = localStorage.getItem("discordWebhook") || "";
+  const input = document.getElementById("oldPostLinks"), webhook = getWebhook();
   // The message ID is the last number in a link. IDs increase over time, so sorting puts the pages in order.
   const ids = [...new Set(input.value.split(/[\s,]+/).map(t => (t.match(/(?:^|\/)(\d{17,20})\/?$/) || [])[1]).filter(Boolean))]
     .sort((a, b) => BigInt(a) < BigInt(b) ? -1 : 1);

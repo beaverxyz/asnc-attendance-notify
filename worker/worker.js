@@ -4,6 +4,7 @@
 //   SERVICE_ACCOUNT  Secret  the service account's JSON key file contents
 //   SHEET_ID         Text    the attendance sheet's ID
 //   OFFICERS         Text    one officer per line (or separated by ;):  code | Name | email
+//   DISCORD_WEBHOOK  Secret  the Discord webhook officers post with, unless they save their own in the app
 
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 const CORS = {
@@ -28,7 +29,7 @@ export default {
     try {
       const officer = findOfficer(request, env);
       const url = new URL(request.url);
-      if (request.method === "GET" && url.pathname === "/me") return reply({ name: officer.name, email: officer.email, sheetId: env.SHEET_ID.trim() });
+      if (request.method === "GET" && url.pathname === "/me") return reply({ name: officer.name, email: officer.email, sheetId: env.SHEET_ID.trim(), webhook: (env.DISCORD_WEBHOOK || "").trim() });
       return await forward(request, url, officer, env);
     } catch (e) {
       if (e instanceof Refused) return reply({ error: { message: e.message, reason: e.reason } }, e.status);
