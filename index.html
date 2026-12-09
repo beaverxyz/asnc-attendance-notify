@@ -847,6 +847,7 @@ async function loadData() {
     });
 
     populateUI();
+    if (localStorage.getItem("discordWebhook")) loadPdfJs().catch(() => {}); // ready before they pick a PDF
   } catch(e) {
     toast("Load failed: " + e.message, "err");
   }
@@ -1341,48 +1342,57 @@ async function openSummary() {
   document.getElementById("summaryDate").textContent=dateLbl||"";
   document.getElementById("summaryMeta").textContent="";
   const body=document.getElementById("summaryBody");
-  body.innerHTML='<div style="padding:20px;text-align:center;color:#4b5563;font-size:12px">Loading…</div>';
+  const td=S.tabData[tab];
+  if(!td){body.textContent="";toast("Still loading, try again in a moment.","err");overlay.classList.remove("open");return;}
+  const opening=summaryOpening={};
 
+  // Show what's already loaded, then check it against the sheet
+  const loaded=()=>td.rows.slice(4).map(row=>(row||[])[colIdx-1]||"");
+  renderSummary(td,loaded());
   try {
-    const td=S.tabData[tab];
-    if(!td) throw new Error("Tab data not loaded — reload first");
     const range=`'${tab}'!${colLetter(colIdx)}5:${colLetter(colIdx)}500`;
     const r=await apiFetch(`${API}/${S.sheetId}/values/${encodeURIComponent(range)}`);
-    const vals=(r.values||[]).map(row=>row[0]||"");
-
-    body.innerHTML="";
-    let pendingSection=null;
-    flatItems(S.roster).forEach(item=>{
-      if(item.type==="section"){
-        pendingSection=item.label;
-      } else {
-        const o=item.o;
-        const rowIdx=td.officerRows[o.name.toLowerCase()];
-        const code=rowIdx?(vals[rowIdx-5]||""):"";
-        const codeInfo=CODES[code];
-        const col=officerColor(o);
-        const lvl=riskLevel(o.total);
-        if(pendingSection){
-          const s=document.createElement("div");s.className="summary-section";s.textContent=pendingSection;
-          body.appendChild(s);pendingSection=null;
-        }
-        const el=document.createElement("div");el.className="summary-row";
-        el.title="Click to select "+o.name;
-        el.innerHTML=`<span class="dot" style="background:${col};width:7px;height:7px;flex-shrink:0;border-radius:50%"></span><span class="summary-name" style="color:${col}">${o.name}</span><span class="summary-code${code?'':' empty'}" style="${code&&codeInfo?'color:'+CODE_COLORS[code]:''}">${code?(codeInfo?.abbr||code):"—"}</span><span class="summary-pos">${o.position}</span><span class="summary-pts ${lvl?'risk '+lvl:''}" style="${!lvl?'color:#374151':''}">${o.total}pts</span>`;
-        el.addEventListener("click",()=>{
-          selectOfficer(o);
-          document.getElementById("summaryOverlay").classList.remove("open");
-        });
-        body.appendChild(el);
-      }
-    });
-
-    // Counts
-    const coded=S.roster.filter(o=>{ const ri=td.officerRows[o.name.toLowerCase()]; return ri&&vals[ri-5]; });
-    document.getElementById("summaryMeta").textContent=coded.length+"/"+S.roster.length+" marked";
+    const before=JSON.stringify(loaded()), live=(r.values||[]).map(row=>row[0]||"");
+    for(let i=0;i<Math.max(live.length,td.rows.length-4);i++) setLoadedCell(td,i+5,colIdx,live[i]||"");
+    if(opening===summaryOpening && JSON.stringify(loaded())!==before) renderSummary(td,loaded());
   } catch(e){
-    body.innerHTML=`<div style="padding:20px;text-align:center;color:#f87171;font-size:12px">${e.message}</div>`;
+    if(opening===summaryOpening) document.getElementById("summaryMeta").textContent+=" · couldn't check for newer changes";
   }
+}
+
+let summaryOpening=null;
+function renderSummary(td,vals) {
+  const body=document.getElementById("summaryBody");
+  body.innerHTML="";
+  let pendingSection=null;
+  flatItems(S.roster).forEach(item=>{
+    if(item.type==="section"){
+      pendingSection=item.label;
+    } else {
+      const o=item.o;
+      const rowIdx=td.officerRows[o.name.toLowerCase()];
+      const code=rowIdx?(vals[rowIdx-5]||""):"";
+      const codeKey=Object.keys(CODES).find(k=>CODES[k].abbr===code);
+      const col=officerColor(o);
+      const lvl=riskLevel(o.total);
+      if(pendingSection){
+        const s=document.createElement("div");s.className="summary-section";s.textContent=pendingSection;
+        body.appendChild(s);pendingSection=null;
+      }
+      const el=document.createElement("div");el.className="summary-row";
+      el.title="Click to select "+o.name;
+      el.innerHTML=`<span class="dot" style="background:${col};width:7px;height:7px;flex-shrink:0;border-radius:50%"></span><span class="summary-name" style="color:${col}">${o.name}</span><span class="summary-code${code?'':' empty'}" style="${codeKey?'color:'+CODE_COLORS[codeKey]:''}">${code||"—"}</span><span class="summary-pos">${o.position}</span><span class="summary-pts ${lvl?'risk '+lvl:''}" style="${!lvl?'color:#374151':''}">${o.total}pts</span>`;
+      el.addEventListener("click",()=>{
+        selectOfficer(o);
+        document.getElementById("summaryOverlay").classList.remove("open");
+      });
+      body.appendChild(el);
+    }
+  });
+
+  // Counts
+  const coded=S.roster.filter(o=>{ const ri=td.officerRows[o.name.toLowerCase()]; return ri&&vals[ri-5]; });
+  document.getElementById("summaryMeta").textContent=coded.length+"/"+S.roster.length+" marked";
 }
 
 // ── Bulk mode ─────────────────────────────────────────────────────────────────
@@ -1722,7 +1732,6 @@ const DIST_DEFAULT_RECIPIENTS = "edwin.romero@norcocollege.edu; achaudhry8@stude
 
 let distDocType = "Agenda";
 let pdfPages    = [];
-let pdfjsLoaded = false;
 
 // ── Editable messages ──
 // Text is kept as templates with {greeting}/{date}/{signoff}, so edits survive date and type changes.
@@ -1859,15 +1868,7 @@ function switchAppTab(tab) {
   localStorage.setItem("activeAppTab", tab);
   if (tab === "distribute") {
     initDistributePanel();
-    if (!pdfjsLoaded) {
-      const s = document.createElement("script");
-      s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-      s.onload = () => {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-        pdfjsLoaded = true;
-      };
-      document.head.appendChild(s);
-    }
+    loadPdfJs().catch(() => {});
   }
 }
 
@@ -1966,21 +1967,76 @@ pdfFileInput.addEventListener("change", () => {
 
 function canReadPDF(file) {
   if (!file.type.includes("pdf") && !file.name.endsWith(".pdf")) { toast("Please select a PDF file.", "err"); return false; }
-  if (!pdfjsLoaded) { toast("PDF library still loading, try again in a moment.", "err"); return false; }
   return true;
 }
 
+const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+let pdfJsReady = null;
+function loadPdfJs() {
+  return pdfJsReady = pdfJsReady || new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = PDFJS + "pdf.min.js";
+    s.onload = () => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.js";
+      resolve(new pdfjsLib.PDFWorker()); // started now so the first PDF doesn't wait for it
+    };
+    s.onerror = () => { pdfJsReady = null; reject(new Error("The PDF reader didn't load. Check your internet and try again.")); };
+    document.head.appendChild(s);
+  });
+}
+
+// Browsers put off canvas.toBlob() until the page is idle, which can take seconds per page. A worker does it right away.
+function pngEncoder() {
+  let worker = null;
+  try {
+    const code = `onmessage = async e => {
+      try {
+        const c = new OffscreenCanvas(e.data.width, e.data.height);
+        c.getContext("2d").drawImage(e.data, 0, 0);
+        postMessage(await c.convertToBlob({ type: "image/png" }));
+      } catch(err) { postMessage(null); }
+    }`;
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    if (window.OffscreenCanvas) worker = new Worker(url);
+  } catch(e) {}
+  const inWorker = async canvas => {
+    const bitmap = await createImageBitmap(canvas);
+    return new Promise(resolve => {
+      worker.onmessage = e => resolve(e.data);
+      worker.onerror   = () => resolve(null);
+      worker.postMessage(bitmap, [bitmap]);
+    });
+  };
+  return {
+    encode: async canvas => (worker && await inWorker(canvas).catch(() => null)) || new Promise(r => canvas.toBlob(r, "image/png")),
+    close: () => worker && worker.terminate(),
+  };
+}
+
+const PAGES_AT_ONCE = 4;
 async function renderPDF(file) {
-  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-  const pages = [];
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page   = await pdf.getPage(i);
-    const vp     = page.getViewport({ scale: 2 });
-    const canvas = document.createElement("canvas");
-    canvas.width = vp.width; canvas.height = vp.height;
-    await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
-    pages.push(await new Promise(r => canvas.toBlob(r, "image/png")));
-  }
+  const [worker, data] = await Promise.all([loadPdfJs(), file.arrayBuffer()]);
+  const pdf = await pdfjsLib.getDocument({ data, worker }).promise;
+  const pages = new Array(pdf.numPages);
+  let next = 0;
+  const renderPages = async () => {
+    const png = pngEncoder();
+    try {
+      while (next < pdf.numPages) {
+        const i = next++;
+        const page   = await pdf.getPage(i + 1);
+        const vp     = page.getViewport({ scale: 2 });
+        const canvas = document.createElement("canvas");
+        canvas.width = vp.width; canvas.height = vp.height;
+        // "print" keeps going when the tab is in the background
+        await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp, intent: "print" }).promise;
+        pages[i] = await png.encode(canvas);
+        canvas.width = canvas.height = 0; // frees the memory right away
+      }
+    } finally { png.close(); }
+  };
+  await Promise.all(Array.from({ length: Math.min(PAGES_AT_ONCE, pdf.numPages) }, renderPages));
+  pdf.destroy();
   return pages;
 }
 
@@ -2063,7 +2119,6 @@ async function doDiscordPost(callerBtn) {
 
   try {
     for (let c = 0; c * DISCORD_CHUNK < pages.length; c++) {
-      if (c) await new Promise(r => setTimeout(r, 500));
       post.ids.push((await discordCall("POST", null, pagesForm(c === 0 ? msgText : "", pages, c))).id);
     }
     toast("✓ Posted to Discord.");
